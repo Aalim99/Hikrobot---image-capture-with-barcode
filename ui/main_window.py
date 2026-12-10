@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+import app_log
 import board_geometry
 import config as config_module
 import roi as roi_mod
@@ -37,6 +38,9 @@ from ui.settings_dialog import SettingsDialog
 from ui.theme import C, mono, pill_style, sans
 from ui.video_view import VideoView
 from ui.workers import SaveSignals, SceneSaveTask, VisionWorker
+from version import __version__
+
+LOG = app_log.get("window")
 
 TICK_MS = 30
 HISTORY_LIMIT = 10
@@ -102,7 +106,7 @@ def _beep():
 class MainWindow(QMainWindow):
     def __init__(self, camera, settings, demo=False, profiles=None):
         super().__init__()
-        self.setWindowTitle("Barcode Image Capture")
+        self.setWindowTitle(f"Barcode Image Capture {__version__}")
         self.resize(1440, 900)
         self.setMinimumSize(1180, 740)
 
@@ -132,6 +136,7 @@ class MainWindow(QMainWindow):
         self._shown_alert = None
         self._boards_signature = None
         self._before = (None, "")   # (scene key, "captured before" note)
+        self._camera_connected = None   # last state seen, to log connects / disconnects once
 
         self.pool = QThreadPool(self)
         self.pool.setMaxThreadCount(1)        # saves run one at a time, in order
@@ -607,6 +612,10 @@ class MainWindow(QMainWindow):
         if problems == self._shown_alert:
             return
         starting = show and not self._shown_alert
+        if starting:
+            LOG.warning("Alert: %s", " | ".join(problems))
+        elif not show and self._shown_alert:
+            LOG.info("Alert cleared")
         self._shown_alert = problems
         if not show:
             self.alert.hide()
@@ -689,6 +698,7 @@ class MainWindow(QMainWindow):
 
     def _tick(self):
         now = time.monotonic()
+        self._log_camera_state()
         if not self.camera.connected:
             self._have_frame = False
             self.view.show_offline("NO SIGNAL", self.camera.error or "camera not connected")
@@ -703,6 +713,16 @@ class MainWindow(QMainWindow):
         self._update_live_chip(now)
         if tick.capture is not None:
             self._request_capture(tick.capture, "automatic (every board read)")
+
+    def _log_camera_state(self):
+        connected = bool(self.camera.connected)
+        if connected == self._camera_connected:
+            return
+        if connected:
+            LOG.info("Camera connected: %s", self.camera.describe())
+        elif self._camera_connected:
+            LOG.warning("Camera disconnected: %s", self.camera.error or "no reason given")
+        self._camera_connected = connected
 
     def _blocked_reason(self):
         if not self.camera.connected:
@@ -747,10 +767,14 @@ class MainWindow(QMainWindow):
             "Scan area": self._scan_area_text(),
             "Capture delay": f"{self.settings['capture_delay_seconds']:.1f} s",
         }
+        LOG.info("Capture: %s; %d boards (%s)%s", trigger, len(scene.boards),
+                 ", ".join(b.sn or f"#{b.number} not read" for b in scene.boards),
+                 f"; problems: {' | '.join(scene.problems)}" if scene.problems else "")
         self.pool.start(SceneSaveTask(self.save_signals, self.settings["output_dir"], scene, frame, panel_mode,
                                       details, self.settings["jpeg_quality"], self.settings["image_format"]))
 
     def _on_saved(self, saved, title):
+        LOG.info("Saved %s attempt %d (%d boards) in %s", title, saved.attempt, len(saved.boards), saved.folder)
         self.session_count += 1
         self.session_boards += len(saved.boards)
         self.count_label.setText(str(self.session_boards))
@@ -772,6 +796,7 @@ class MainWindow(QMainWindow):
             return
         scene = self.engine.force_capture(time.monotonic())
         if scene is not None:
+            LOG.info("Capture anyway pressed")
             self._request_capture(scene, "capture anyway (operator)")
 
     def _manual_capture(self):
@@ -786,6 +811,7 @@ class MainWindow(QMainWindow):
         if blocked:
             self._modal(lambda: QMessageBox.critical(self, "Capture failed", f"Cannot capture: {blocked}."))
             return
+        LOG.info("Single board typed: %s", sn)
         scene = Scene((SceneBoard(1, -1, sn, "manual"),), None, "off", (), True, ("", (sn,)))
         self.engine.begin_capture(scene.key, time.monotonic())
         self._request_capture(scene, "manual entry", panel_mode=False)
@@ -834,6 +860,7 @@ class MainWindow(QMainWindow):
         if self._modal(dialog.exec):
             value = dialog.value()
             if value is not None:
+                LOG.info("Board %d: SN typed %r (was %r)", board.number, value or None, board.sn)
                 self.tracker.set_manual(track_id, value or None)
                 self._refresh_scene(time.monotonic())
 
@@ -845,6 +872,7 @@ class MainWindow(QMainWindow):
         if self._modal(dialog.exec):
             value = dialog.value()
             if value is not None:
+                LOG.info("Panel code typed %r (was %r)", value or None, self._scene.panel)
                 self.tracker.set_panel_manual(value or None)
                 self._refresh_scene(time.monotonic())
 
@@ -919,6 +947,7 @@ class MainWindow(QMainWindow):
     def _profile_chosen(self, index):
         name = self.profile_combo.itemText(index)
         if name and name != self.profiles.active:
+            LOG.info("Product switched to %s", name)
             self.profiles.set_active(name)
             self.profiles.save()
             if not self.demo:
@@ -932,6 +961,7 @@ class MainWindow(QMainWindow):
         dialog = ProfileDialog(self, self.profiles)
         if self._modal(dialog.exec):
             profiles, active = dialog.result_profiles()
+            LOG.info("Profiles edited (%s); active: %s", ", ".join(p.name for p in profiles), active)
             self.profiles.profiles = profiles
             self.profiles.set_active(active)
             self.profiles.save()
@@ -956,6 +986,9 @@ class MainWindow(QMainWindow):
         tuning_changed = any(new.get(key, old[key]) != old[key] for key in
                              ("exposure_auto", "exposure_us", "gain_auto", "gain_db", "acquisition_fps",
                               "white_balance", "gamma_override", "gamma"))
+        changed = {key: value for key, value in new.items() if old.get(key) != value}
+        if changed:
+            LOG.info("Settings changed: %s", ", ".join(f"{k}={v!r}" for k, v in sorted(changed.items())))
         old.update(new)
         config_module.save_settings(old)
 
@@ -974,6 +1007,7 @@ class MainWindow(QMainWindow):
             self.camera.apply_settings(CameraSettings.from_dict(old))
 
     def _reconnect(self):
+        LOG.info("Reconnecting the camera")
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
             self._have_frame = False

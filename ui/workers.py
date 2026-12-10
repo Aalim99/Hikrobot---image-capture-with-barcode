@@ -9,15 +9,14 @@ VisionWorker  newest frame -> downscaled preview + barcode scan of the scan
 SceneSaveTask converts the full frame, crops every board, writes the files.
 """
 import copy
-import sys
 import time
-import traceback
 from dataclasses import dataclass
 
 import cv2
 import numpy as np
 from PySide6.QtCore import QObject, QRunnable, QThread, Signal
 
+import app_log
 import roi as roi_mod
 from barcode_scanner import scan_frame
 from board_finder import find_separate_boards
@@ -92,6 +91,7 @@ class VisionWorker(QThread):
         self._scanning = True
         self._view = None     # viewport.VisibleArea while the live view is zoomed in
         self.generation = 0   # bumped whenever the scan settings change
+        self._errors = app_log.Throttle(app_log.get("vision"))
 
     # Called from the UI thread; swapping a reference is atomic enough here.
     # Results already queued for the UI were made with the old settings, so
@@ -129,8 +129,9 @@ class VisionWorker(QThread):
                 result = self._process(frame, probe)
                 result.generation = generation
                 result.seconds = time.monotonic() - started
-            except Exception:  # a decode/convert hiccup must not kill the worker
-                traceback.print_exc(file=sys.stderr)
+            except Exception as exc:  # a decode/convert hiccup must not kill the worker
+                self._errors.exception(type(exc).__name__, "Scan failed; carrying on with the next frame",
+                                       time.monotonic())
                 self.msleep(200)
                 continue
             self.resultReady.emit(result)
@@ -192,6 +193,7 @@ class SceneSaveTask(QRunnable):
             saved = save_scene_capture(output_dir, scene, frame.bgr(best=True), panel_mode,
                                        details=details, image_format=image_format, jpeg_quality=quality)
         except Exception as exc:  # OSError (disk/permissions), cv2.error, MemoryError...
+            app_log.get("save").exception("Saving %s failed", label)
             self._signals.failed.emit(f"{type(exc).__name__}: {exc}", label)
         else:
             self._signals.saved.emit(saved, saved.title)

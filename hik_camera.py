@@ -24,9 +24,10 @@ from pathlib import Path
 
 import numpy as np
 
+from app_paths import app_dir
 from frame import BGR, MONO, Frame
 
-PROJECT_DIR = Path(__file__).resolve().parent
+PROJECT_DIR = app_dir()   # an MvImport folder may be copied next to the app (or the .exe)
 WRAPPER_MODULE = "MvCameraControl_class"
 
 MAX_GRAB_FAILURES = 5       # consecutive failed grabs before declaring a disconnect

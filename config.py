@@ -2,6 +2,8 @@
 import json
 from pathlib import Path
 
+from app_paths import app_dir
+
 DEFAULT_SETTINGS = {
     "output_dir": str(Path.home() / "Barcode_Captures"),
     "camera_serial": "",          # "" = use the first Hikrobot camera found
@@ -26,7 +28,7 @@ DEFAULT_SETTINGS = {
     "roi": None,                  # legacy: the scan area now lives in the product profile
 }
 
-SETTINGS_PATH = Path(__file__).resolve().parent / "settings.json"
+SETTINGS_PATH = app_dir() / "settings.json"
 
 
 def load_settings() -> dict:

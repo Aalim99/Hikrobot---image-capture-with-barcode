@@ -9,14 +9,14 @@ the right spot, just like with the real camera.
 It has the same interface as hik_camera.HikCamera.
 """
 import time
-from pathlib import Path
 
 import cv2
 import numpy as np
 
+from app_paths import resource_dir
 from frame import BGR, Frame
 
-ASSETS = Path(__file__).resolve().parent / "assets"
+ASSETS = resource_dir() / "assets"
 
 # serial -> where its label sits in the frame, as (centre x, centre y) fractions
 DEMO_ITEMS = {

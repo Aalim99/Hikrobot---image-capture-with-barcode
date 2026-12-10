@@ -5,6 +5,7 @@ The camera here is a stand-in that shows whatever synthetic scene a test puts
 in front of it. Waiting uses a real QEventLoop: QTest.qWait holds Python's GIL
 while it waits, which starves the vision thread and makes everything crawl.
 """
+import logging
 import time
 
 import cv2
@@ -282,7 +283,8 @@ def test_after_learning_a_panel_of_the_same_product_gets_crops_too(cut_rig):
     assert abs(crop.shape[0] - buffered(truth[0]["size"])[1]) < 40
 
 
-def test_an_unread_board_is_marked_alerts_and_waits_for_the_operator(cut_rig):
+def test_an_unread_board_is_marked_alerts_and_waits_for_the_operator(cut_rig, caplog):
+    caplog.set_level(logging.INFO, logger="barcode")
     image, truth = cut_scene(SIX, size=SIZE, unreadable=(SIX[2],), angles=[0] * 6)
     cut_rig.show(image)
     cut_rig.arm()
@@ -305,6 +307,13 @@ def test_an_unread_board_is_marked_alerts_and_waits_for_the_operator(cut_rig):
     assert (cut_rig.captures / SIX[2] / f"{SIX[2]}_attempt_1.jpg").exists()
     listing = (cut_rig.captures / f"BATCH_{SIX[0]}" / f"BATCH_{SIX[0]}_attempt_1_boards.txt").read_text()
     assert f"3\t{SIX[2]}\tmanual" in listing
+
+    # the log tells the story afterwards
+    log = "\n".join(r.getMessage() for r in caplog.records if r.name.startswith("barcode"))
+    assert "Alert: Board 3: SN not read" in log
+    assert f"Board 3: SN typed '{SIX[2]}' (was None)" in log
+    assert "Capture: automatic (every board read); 6 boards" in log
+    assert f"Saved BATCH_{SIX[0]} attempt 1 (6 boards)" in log
 
 
 def test_the_outline_shown_includes_the_buffer_and_clicking_the_buffer_opens_the_board(cut_rig):

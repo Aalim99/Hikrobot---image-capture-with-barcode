@@ -16,3 +16,9 @@ MvImport/
 
 # test output
 camera_test.jpg
+
+# app runtime output
+logs/
+sn_lists/
+build/
+dist/

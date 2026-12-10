@@ -34,6 +34,18 @@ def main():
                              "'single' = one item at a time")
     args = parser.parse_args()
 
+    import platform
+
+    import app_log
+    from app_paths import app_dir, frozen
+    from version import __version__
+
+    log_path = app_log.setup(app_dir() / "logs")
+    app_log.install_hooks()
+    log = app_log.get("app")
+    log.info("Barcode Image Capture %s starting (%s, Python %s, %s) in %s; log: %s", __version__,
+             "exe" if frozen() else "source", platform.python_version(), platform.platform(), app_dir(), log_path)
+
     _check_dependencies()
 
     from PySide6.QtCore import QTimer
@@ -45,7 +57,7 @@ def main():
     from ui.theme import STYLESHEET, sans
 
     settings = config_module.load_settings()
-    print(f"Barcode decoder: {barcode_scanner.backend_description()}")
+    log.info("Barcode decoder: %s", barcode_scanner.backend_description())
 
     profiles = None
     if args.demo:
@@ -65,7 +77,7 @@ def main():
             profiles.put(demo_profile)
         profiles.set_active(demo_profile.name)
         profiles.save()
-        print(f"Demo mode ({args.demo}): synthetic camera, no hardware used.")
+        log.info("Demo mode (%s): synthetic camera, no hardware used.", args.demo)
     else:
         from hik_camera import CameraSettings, HikCamera
 
@@ -73,6 +85,7 @@ def main():
         camera.error = "Connecting to the camera…"
 
     app = QApplication(sys.argv)
+    app_log.install_qt_handler()
     app.setStyle("Fusion")
     app.setFont(sans(10))
     app.setStyleSheet(STYLESHEET)
@@ -83,23 +96,21 @@ def main():
     if not args.demo:
         def connect():
             if camera.open():
-                print(f"Camera: {camera.describe()}")
+                log.info("Camera: %s", camera.describe())
                 for warning in camera.warnings:
-                    print(f"  note: {warning}", file=sys.stderr)
+                    log.warning("Camera setting not applied: %s", warning)
                 return
-            print(f"Camera: {camera.error}", file=sys.stderr)
-            print(
-                "\nThe app will still open. To fix this:\n"
-                "  - run 'python list_cameras.py --grab' to see which step fails\n"
-                "  - press F5 in the app to reconnect once it is fixed\n"
-                "  - or run 'python main.py --demo' to try the app without the camera\n",
-                file=sys.stderr,
-            )
+            log.error("Camera: %s", camera.error)
+            log.info("The app stays open. To fix this: run 'python list_cameras.py --grab' to see which "
+                     "step fails; press F5 in the app to reconnect once it is fixed; or run with --demo "
+                     "to try the app without the camera.")
 
         # after the window is on screen, so a slow USB enumeration doesn't look like a hang
         QTimer.singleShot(100, connect)
 
-    sys.exit(app.exec())
+    code = app.exec()
+    log.info("Closed (exit code %s)", code)
+    sys.exit(code)
 
 
 if __name__ == "__main__":

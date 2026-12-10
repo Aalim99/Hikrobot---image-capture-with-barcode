@@ -24,7 +24,9 @@ import re
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
-PROFILES_PATH = Path(__file__).resolve().parent / "profiles.json"
+from app_paths import app_dir
+
+PROFILES_PATH = app_dir() / "profiles.json"
 
 BOARD_CODES = ("1d", "2d")
 DEFAULT_OUTLINE_BUFFER = 0.10

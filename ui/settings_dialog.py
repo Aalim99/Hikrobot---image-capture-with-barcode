@@ -1,5 +1,6 @@
 """Settings dialog. Returns the edited values; the main window applies them."""
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import QTimer, QUrl
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -19,6 +20,17 @@ from PySide6.QtWidgets import (
 from shiboken6 import isValid
 
 import hik_camera
+from app_paths import app_dir
+
+
+def log_folder():
+    return app_dir() / "logs"
+
+
+def _open_log_folder():
+    folder = log_folder()
+    folder.mkdir(parents=True, exist_ok=True)
+    QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
 
 
 def _section(title):
@@ -207,6 +219,11 @@ class SettingsDialog(QDialog):
 
         # ---- buttons ----
         buttons = QHBoxLayout()
+        logs = QPushButton("Open log folder")
+        logs.setProperty("variant", "ghost")
+        logs.setToolTip(f"The app's error and event log: {log_folder()}")
+        logs.clicked.connect(_open_log_folder)
+        buttons.addWidget(logs)
         buttons.addStretch()
         cancel = QPushButton("Cancel")
         cancel.clicked.connect(self.reject)
