@@ -1,23 +1,100 @@
-"""The real MainWindow driven end to end with the demo camera: worker thread,
-barcode scan, state machine, async save, scan-area editing with real mouse
-events. Slower than the unit tests (a couple of seconds each)."""
+"""The real MainWindow driven end to end: vision thread, board outlines,
+tracker, state machine, alerts, operator input, async save, scan-area editing.
+
+The camera here is a stand-in that shows whatever synthetic scene a test puts
+in front of it. Waiting uses a real QEventLoop: QTest.qWait holds Python's GIL
+while it waits, which starves the vision thread and makes everything crawl.
+"""
 import time
 
 import cv2
 import numpy as np
 import pytest
-from PySide6.QtCore import QPoint, Qt, qInstallMessageHandler
+from PySide6.QtCore import QEventLoop, QPoint, Qt, QTimer, qInstallMessageHandler
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 import config
-from demo_source import DemoCamera
+import ui.main_window as main_window_module
+from frame import BGR, Frame
+from profiles import Profile, ProfileStore
 from roi import Roi
+from synthetic_boards import PCB, cut_scene, panel_scene
 from ui.main_window import MainWindow
 from ui.theme import STYLESHEET
 
-ITEM2_BOX = Roi(0.12, 0.45, 0.34, 0.35)      # around SN-DEMO-0002's label (lower left)
-EMPTY_CORNER = Roi(0.70, 0.70, 0.20, 0.20)   # nothing there
+SIX = [str(12349500 + i) for i in range(6)]
+SIZE = (2000, 1400)
+BLANK = np.full((SIZE[1], SIZE[0], 3), 245, np.uint8)
+
+
+def pump(ms):
+    loop = QEventLoop()
+    QTimer.singleShot(ms, loop.quit)
+    loop.exec()
+
+
+def wait_until(predicate, timeout=10.0):
+    end = time.time() + timeout
+    while time.time() < end:
+        if predicate():
+            return True
+        pump(25)
+    return predicate()
+
+
+class StageCamera:
+    """Shows `image` (or an empty table) as a fresh frame every 0.1 s."""
+
+    def __init__(self):
+        self.image = BLANK
+        self.connected = True
+        self.error = None
+        self.warnings = []
+        self.title = "Stage camera"
+        self.applied = []
+
+    def latest(self):
+        now = time.time()
+        return Frame(self.image, BGR, frame_id=int(now * 10), timestamp=now)
+
+    def details(self):
+        return {"Camera": "stage"}
+
+    def describe(self):
+        return "stage"
+
+    def open(self):
+        return True
+
+    def reconfigure(self, settings):
+        return True
+
+    def apply_settings(self, settings):
+        self.applied.append(settings)
+
+    def balance_once(self):
+        return True
+
+    def close(self):
+        pass
+
+
+class FakeDialog:
+    """Stands in for ManualSnDialog: 'types' the queued answer."""
+    answers = []
+    asked = []
+
+    def __init__(self, parent, title, prompt, current="", pattern=None):
+        FakeDialog.asked.append(title)
+        self._answer = None
+
+    def exec(self):
+        self._answer = FakeDialog.answers.pop(0)
+        return 1
+
+    def value(self):
+        return self._answer
 
 
 @pytest.fixture(scope="module")
@@ -29,68 +106,69 @@ def qapp():
 
 
 class Rig:
-    """A window plus the knobs the tests turn."""
-
     def __init__(self, win, camera, tmp_path, boxes):
         self.win, self.camera, self.tmp_path, self.boxes = win, camera, tmp_path, boxes
-
-    def show(self, serial):
-        self.camera._current_serial = lambda: serial
-
-    def arm(self):
-        """Press START (the rig begins stopped so tests can set the scan area first)."""
-        if not self.win.engine.running:
-            self.win.start_btn.click()
 
     @property
     def captures(self):
         return self.tmp_path / "captures"
 
-    def files(self, pattern="*.jpg"):
-        return sorted(self.captures.rglob(pattern)) if self.captures.exists() else []
+    def files(self, pattern="*"):
+        return sorted(p for p in self.captures.rglob(pattern) if p.is_file()) if self.captures.exists() else []
 
-    def pos(self, x, y):
+    def show(self, image):
+        self.camera.image = BLANK if image is None else image
+
+    def arm(self):
+        if not self.win.engine.running:
+            self.win.start_btn.click()
+
+    def status(self):
+        return self.win.engine.tick(time.monotonic()).status.kind
+
+    def pos(self, frame_x, frame_y):
         rect = self.win.view._image_rect()
-        return QPoint(int(rect.left() + x * rect.width()), int(rect.top() + y * rect.height()))
-
-    def drag(self, start, end, steps=6):
-        view = self.win.view
-        QTest.mousePress(view, Qt.LeftButton, Qt.NoModifier, start)
-        for i in range(1, steps + 1):
-            QTest.mouseMove(view, QPoint(start.x() + (end.x() - start.x()) * i // steps,
-                                         start.y() + (end.y() - start.y()) * i // steps))
-        QTest.mouseRelease(view, Qt.LeftButton, Qt.NoModifier, end)
+        return QPoint(int(rect.left() + frame_x / SIZE[0] * rect.width()),
+                      int(rect.top() + frame_y / SIZE[1] * rect.height()))
 
 
-def wait_until(predicate, timeout=10.0):
-    end = time.time() + timeout
-    while time.time() < end:
-        if predicate():
-            return True
-        QTest.qWait(25)
-    return predicate()
-
-
-@pytest.fixture
-def rig(qapp, tmp_path, monkeypatch):
+def make_rig(qapp, tmp_path, monkeypatch, profile):
     monkeypatch.setattr(config, "SETTINGS_PATH", tmp_path / "settings.json")
     boxes = []
     for kind in ("critical", "warning", "information"):
         monkeypatch.setattr(QMessageBox, kind, lambda *a, _k=kind, **kw: boxes.append((_k, a)))
+    monkeypatch.setattr(main_window_module, "ManualSnDialog", FakeDialog)
+    monkeypatch.setattr(main_window_module, "_beep", lambda: boxes.append(("beep", ())))
+    FakeDialog.answers, FakeDialog.asked = [], []
 
     settings = config.load_settings()
-    settings.update(output_dir=str(tmp_path / "captures"), capture_delay_seconds=0.4,
-                    barcode_lost_reset_seconds=0.6)
-    camera = DemoCamera(1368, 912)
-    camera._current_serial = lambda: "SN-DEMO-0002"
-    win = MainWindow(camera, settings, demo=True)
+    settings.update(output_dir=str(tmp_path / "captures"), capture_delay_seconds=0.3,
+                    barcode_lost_reset_seconds=0.6, alert_delay_seconds=0.4)
+    store = ProfileStore.load(tmp_path / "profiles.json")
+    store.put(profile)
+    store.set_active(profile.name)
+    camera = StageCamera()
+    win = MainWindow(camera, settings, profiles=store)
     win.engine.stop()                    # nothing may be captured before a test is ready
     win._refresh_buttons()
-    win.resize(1360, 880)
+    win.resize(1440, 900)
     win.show()
     assert wait_until(lambda: win._have_frame), "the live view never received a frame"
-    yield Rig(win, camera, tmp_path, boxes)
-    win.close()
+    return Rig(win, camera, tmp_path, boxes)
+
+
+@pytest.fixture
+def panel_rig(qapp, tmp_path, monkeypatch):
+    rig = make_rig(qapp, tmp_path, monkeypatch, Profile(name="Panel product", panel_enabled=True))
+    yield rig
+    rig.win.close()
+
+
+@pytest.fixture
+def cut_rig(qapp, tmp_path, monkeypatch):
+    rig = make_rig(qapp, tmp_path, monkeypatch, Profile(name="Cut product", panel_enabled=False))
+    yield rig
+    rig.win.close()
 
 
 def test_stylesheet_has_no_parse_errors(qapp):
@@ -104,255 +182,270 @@ def test_stylesheet_has_no_parse_errors(qapp):
     assert [m for m in messages if "stylesheet" in m.lower() or "parse" in m.lower()] == []
 
 
-def test_barcode_in_scan_area_is_captured_into_its_own_folder(rig):
-    rig.win._apply_scan_area(ITEM2_BOX)
-    rig.arm()
-    assert wait_until(lambda: rig.win.session_count == 1)
+# ---------- panel mode ----------
 
-    jpg = rig.captures / "SN-DEMO-0002" / "SN-DEMO-0002_attempt_1.jpg"
-    assert jpg.exists()
-    image = cv2.imdecode(np.fromfile(str(jpg), np.uint8), cv2.IMREAD_COLOR)
-    assert image.shape[:2] == (912, 1368), "the saved image is the full frame, not the crop or the preview"
+def test_panel_is_saved_under_its_code_with_a_numbered_folder_per_board(panel_rig):
+    image, _ = panel_scene(SIX, "1234T56T7654321-000626", size=SIZE)
+    panel_rig.show(image)
+    panel_rig.arm()
+    assert wait_until(lambda: panel_rig.win.session_count == 1)
 
-    log = (jpg.parent / "log.txt").read_text(encoding="utf-8")
-    assert "Barcode: SN-DEMO-0002" in log and "x 12.0%" in log and "automatic" in log
-    assert rig.win.history[0][1:] == ("SN-DEMO-0002", 1)
-    assert rig.win.count_label.text() == "1"
-
-
-def test_item_stays_in_view_is_captured_only_once(rig):
-    rig.win._apply_scan_area(ITEM2_BOX)
-    rig.arm()
-    assert wait_until(lambda: rig.win.session_count == 1)
-    QTest.qWait(1500)
-    assert len(rig.files()) == 1 and rig.win.session_count == 1
+    folder = panel_rig.captures / "1234T56T7654321-000626"
+    assert sorted(p.name for p in folder.iterdir() if p.is_dir()) == [f"{i + 1:02d}_{sn}" for i, sn in enumerate(SIX)]
+    listing = (folder / "1234T56T7654321-000626_attempt_1_boards.txt").read_text()
+    assert all(f"{i + 1}\t{sn}\tread" in listing for i, sn in enumerate(SIX))
+    assert panel_rig.win.count_label.text() == "6"
+    assert panel_rig.win.history[0][1:] == ("1234T56T7654321-000626", 1, 6)
 
 
-def test_same_barcode_back_again_becomes_attempt_2(rig):
-    rig.win._apply_scan_area(ITEM2_BOX)
-    rig.arm()
-    assert wait_until(lambda: rig.win.session_count == 1)
-
-    rig.show(None)                       # item leaves
-    QTest.qWait(1200)
-    rig.show("SN-DEMO-0002")             # and comes back
-    assert wait_until(lambda: rig.win.session_count == 2)
-
-    names = [p.name for p in rig.files()]
-    assert names == ["SN-DEMO-0002_attempt_1.jpg", "SN-DEMO-0002_attempt_2.jpg"]
+def test_only_the_sn_is_used_never_the_other_codes_on_the_label(panel_rig):
+    image, _ = panel_scene(SIX, "PANEL-A", size=SIZE)
+    panel_rig.show(image)
+    # PN1000001 is on every label too, but only the SN rule's code names a board
+    assert wait_until(lambda: [b.sn for b in panel_rig.win._scene.boards] == SIX)
 
 
-def test_barcode_outside_the_scan_area_is_ignored(rig):
-    rig.win._apply_scan_area(EMPTY_CORNER)
-    rig.arm()
-    QTest.qWait(2500)
-    assert rig.win.session_count == 0 and rig.files() == []
-    assert rig.win.engine.tick(time.monotonic()).status.kind == "watching"
+def test_grid_panels_are_numbered_row_by_row(panel_rig):
+    image, truth = panel_scene(SIX, "PANEL-G", size=SIZE, cols=3)
+    panel_rig.show(image)
+    expected = [t["sn"] for t in sorted(truth, key=lambda t: (round(t["center"][1]), t["center"][0]))]
+    assert wait_until(lambda: [b.sn for b in panel_rig.win._scene.boards] == expected)
 
 
-def test_stop_prevents_capture_and_start_resumes(rig):
-    rig.win._apply_scan_area(ITEM2_BOX)
-    assert not rig.win.engine.running and "START" in rig.win.start_btn.text()
-    QTest.qWait(2000)
-    assert rig.win.session_count == 0 and rig.files() == []
-    assert not rig.win.capture_btn.isEnabled()
+def test_missing_panel_code_raises_the_alert_and_can_be_typed(panel_rig):
+    image, truth = panel_scene(SIX, "PANEL-X", size=SIZE)
+    top = int(truth[0]["center"][1] - truth[0]["size"][1] / 2)
+    image[top - 95:top - 12] = PCB                     # a rail with no panel code on it
+    panel_rig.show(image)
+    panel_rig.arm()
+    assert wait_until(lambda: panel_rig.status() == "attention")
+    assert wait_until(lambda: panel_rig.win.alert.isVisible())
+    assert panel_rig.win.alert_panel_btn.isVisible()
+    assert panel_rig.files() == []
 
-    rig.win.start_btn.click()
-    assert "STOP" in rig.win.start_btn.text()
-    assert wait_until(lambda: rig.win.session_count == 1)
+    FakeDialog.answers = ["TYPED-PANEL"]
+    panel_rig.win.alert_panel_btn.click()
+    assert wait_until(lambda: panel_rig.win.session_count == 1)
+    assert (panel_rig.captures / "TYPED-PANEL").is_dir()
 
 
-def test_edit_draws_and_saves_the_scan_area(rig):
-    win = rig.win
+# ---------- cut boards ----------
+
+def test_cut_boards_get_their_own_folders_with_crops_and_a_batch_folder(cut_rig):
+    image, truth = cut_scene(SIX, size=SIZE, angles=[0, 3, -3, 2, -2, 0])
+    cut_rig.show(image)
+    cut_rig.arm()
+    assert wait_until(lambda: cut_rig.win.session_count == 1)
+
+    for sn, t in zip(SIX, truth):
+        crop = cv2.imdecode(np.fromfile(str(cut_rig.captures / sn / f"{sn}_attempt_1.jpg"), np.uint8), cv2.IMREAD_COLOR)
+        assert abs(crop.shape[0] - t["size"][1] * 1.06) < 25 and abs(crop.shape[1] - t["size"][0] * 1.06) < 25
+    batch = cut_rig.captures / f"BATCH_{SIX[0]}"
+    assert (batch / f"BATCH_{SIX[0]}_attempt_1_labeled.jpg").exists()
+    assert (batch / f"BATCH_{SIX[0]}_attempt_1_full.jpg").exists()
+
+
+def test_capturing_cut_boards_teaches_the_profile_the_board_size(cut_rig):
+    image, truth = cut_scene(SIX, size=SIZE, angles=[0] * 6)
+    cut_rig.show(image)
+    cut_rig.arm()
+    assert wait_until(lambda: cut_rig.win.session_count == 1)
+    geometry = cut_rig.win.profile.geometry
+    assert geometry and abs(geometry["w"] - truth[0]["size"][1]) < 15 or abs(geometry["h"] - truth[0]["size"][1]) < 15
+    stored = ProfileStore.load(cut_rig.tmp_path / "profiles.json").get("Cut product")
+    assert stored.geometry is not None and stored.geometry["samples"] >= 6
+
+
+def test_after_learning_a_panel_of_the_same_product_gets_crops_too(cut_rig):
+    image, _ = cut_scene(SIX, size=SIZE, angles=[0] * 6)
+    cut_rig.show(image)
+    cut_rig.arm()
+    assert wait_until(lambda: cut_rig.win.session_count == 1)
+
+    cut_rig.win.profile.panel_enabled = True          # same product, now still as a panel
+    cut_rig.win._profile_changed()
+    others = [str(12349600 + i) for i in range(6)]
+    panel, truth = panel_scene(others, "PANEL-LEARNED", size=SIZE)
+    cut_rig.show(panel)
+    assert wait_until(lambda: cut_rig.win.session_count == 2)
+    crop_path = cut_rig.captures / "PANEL-LEARNED" / f"01_{others[0]}" / f"{others[0]}_attempt_1.jpg"
+    crop = cv2.imdecode(np.fromfile(str(crop_path), np.uint8), cv2.IMREAD_COLOR)
+    assert abs(crop.shape[0] - truth[0]["size"][1] * 1.06) < 40
+
+
+def test_an_unread_board_is_marked_alerts_and_waits_for_the_operator(cut_rig):
+    image, truth = cut_scene(SIX, size=SIZE, unreadable=(SIX[2],), angles=[0] * 6)
+    cut_rig.show(image)
+    cut_rig.arm()
+    assert wait_until(lambda: cut_rig.status() == "attention")
+    win = cut_rig.win
+    assert wait_until(lambda: win.alert.isVisible())
+    assert "Board 3: SN not read" in win.alert_text.text()
+    assert ("beep", ()) in cut_rig.boxes
+    board3 = next(b for b in win._scene.boards if b.number == 3)
+    assert board3.sn is None and board3.box is not None
+    pump(800)
+    assert cut_rig.files() == [], "nothing is saved while a board has no SN"
+
+    # the operator clicks board 3 on the picture and scans its label
+    FakeDialog.answers = [SIX[2]]
+    QTest.mouseClick(win.view, Qt.LeftButton, Qt.NoModifier, cut_rig.pos(*board3.center))
+    assert FakeDialog.asked == ["Board 3"]
+    assert wait_until(lambda: win.session_count == 1)
+    assert not win.alert.isVisible()
+    assert (cut_rig.captures / SIX[2] / f"{SIX[2]}_attempt_1.jpg").exists()
+    listing = (cut_rig.captures / f"BATCH_{SIX[0]}" / f"BATCH_{SIX[0]}_attempt_1_boards.txt").read_text()
+    assert f"3\t{SIX[2]}\tmanual" in listing
+
+
+def test_the_boards_list_also_opens_the_entry(cut_rig):
+    image, _ = cut_scene(SIX, size=SIZE, unreadable=(SIX[4],), angles=[0] * 6)
+    cut_rig.show(image)
+    assert wait_until(lambda: any(b.source == "none" for b in cut_rig.win._scene.boards))
+    unread = next(b for b in cut_rig.win._scene.boards if b.source == "none")
+    FakeDialog.answers = ["TYPED-5"]
+    cut_rig.win._edit_board(unread.track_id)
+    assert next(b for b in cut_rig.win._scene.boards if b.number == unread.number).sn == "TYPED-5"
+
+
+def test_alerts_can_be_switched_off(cut_rig):
+    cut_rig.win._apply_settings({"alerts_enabled": False})
+    image, _ = cut_scene(SIX, size=SIZE, unreadable=(SIX[1],))
+    cut_rig.show(image)
+    cut_rig.arm()
+    assert wait_until(lambda: cut_rig.status() == "attention")
+    pump(300)
+    assert not cut_rig.win.alert.isVisible() and ("beep", ()) not in cut_rig.boxes
+
+
+def test_capture_anyway_saves_unread_boards_as_not_read(cut_rig):
+    image, _ = cut_scene(SIX, size=SIZE, unreadable=(SIX[1],), angles=[0] * 6)
+    cut_rig.show(image)
+    cut_rig.arm()
+    assert wait_until(lambda: cut_rig.status() == "attention")
+    cut_rig.win.alert_anyway_btn.click()
+    assert wait_until(lambda: cut_rig.win.session_count == 1)
+    batch = cut_rig.captures / f"BATCH_{SIX[0]}"
+    assert (batch / f"BATCH_{SIX[0]}_attempt_1_02_NOT_READ.jpg").exists()
+    assert "Captured with problems" in (batch / "log.txt").read_text()
+
+
+def test_stop_prevents_capture_and_start_resumes(cut_rig):
+    image, _ = cut_scene(SIX, size=SIZE)
+    cut_rig.show(image)
+    assert wait_until(lambda: len(cut_rig.win._scene.boards) == 6)
+    pump(800)
+    assert cut_rig.files() == [] and not cut_rig.win.capture_btn.isEnabled()
+    cut_rig.arm()
+    assert wait_until(lambda: cut_rig.win.session_count == 1)
+
+
+def test_same_boards_are_captured_once_until_taken_away(cut_rig):
+    image, _ = cut_scene(SIX, size=SIZE)
+    cut_rig.show(image)
+    cut_rig.arm()
+    assert wait_until(lambda: cut_rig.win.session_count == 1)
+    pump(1000)
+    assert cut_rig.win.session_count == 1
+    cut_rig.show(None)
+    pump(1200)
+    cut_rig.show(image)
+    assert wait_until(lambda: cut_rig.win.session_count == 2)
+    assert (cut_rig.captures / SIX[0] / f"{SIX[0]}_attempt_2.jpg").exists()
+
+
+def test_boards_outside_the_scan_area_are_ignored(cut_rig):
+    image, truth = cut_scene(SIX, size=SIZE)
+    cut_rig.win._apply_scan_area(Roi(0.0, 0.0, 0.4, 0.45))     # only the top-left board
+    cut_rig.show(image)
+    assert wait_until(lambda: len(cut_rig.win._scene.boards) == 1 and cut_rig.win._scene.boards[0].sn)
+    assert cut_rig.win._scene.boards[0].sn == SIX[0]
+    assert ProfileStore.load(cut_rig.tmp_path / "profiles.json").get("Cut product").scan_area == [0.0, 0.0, 0.4, 0.45]
+
+
+def test_editing_the_scan_area_pauses_and_saves_into_the_profile(cut_rig):
+    win = cut_rig.win
     win.edit_btn.click()
     assert win._editing and win.engine.paused and not win.start_btn.isEnabled()
-    assert "Done" in win.edit_btn.text() and not win.cancel_btn.isHidden()
-
-    rig.drag(rig.pos(0.12, 0.45), rig.pos(0.46, 0.80))
-    win.edit_btn.click()                 # Done
-    rig.arm()
-
-    assert not win._editing and not win.engine.paused and win.start_btn.isEnabled()
-    assert win.roi.x == pytest.approx(0.12, abs=0.01) and win.roi.right == pytest.approx(0.46, abs=0.01)
-    saved = config.load_settings()["roi"]
-    assert saved == pytest.approx(win.roi.to_list())
-    assert wait_until(lambda: win.session_count == 1), "the new box covers the barcode, so it is captured"
+    start, end = cut_rig.pos(100, 100), cut_rig.pos(1000, 700)
+    QTest.mousePress(win.view, Qt.LeftButton, Qt.NoModifier, start)
+    for i in range(1, 7):
+        QTest.mouseMove(win.view, QPoint(start.x() + (end.x() - start.x()) * i // 6, start.y() + (end.y() - start.y()) * i // 6))
+    QTest.mouseRelease(win.view, Qt.LeftButton, Qt.NoModifier, end)
+    win.edit_btn.click()
+    assert not win._editing and not win.engine.paused
+    assert win.roi.x == pytest.approx(0.05, abs=0.01) and win.roi.right == pytest.approx(0.5, abs=0.01)
+    assert ProfileStore.load(cut_rig.tmp_path / "profiles.json").get("Cut product").scan_area == pytest.approx(win.roi.to_list())
 
 
-def test_nothing_is_captured_while_editing(rig):
-    rig.arm()
-    rig.win.edit_btn.click()
-    QTest.qWait(2000)                     # barcode is in view the whole time
-    assert rig.win.session_count == 0 and rig.files() == []
-
-    rig.win.cancel_btn.click()            # no scan area -> whole frame; capture resumes
-    assert wait_until(lambda: rig.win.session_count == 1)
-
-
-def test_cancel_and_escape_keep_the_old_scan_area(rig):
-    rig.win._apply_scan_area(EMPTY_CORNER)
-    rig.win.edit_btn.click()
-    rig.drag(rig.pos(0.1, 0.1), rig.pos(0.4, 0.4))
-    rig.win.cancel_btn.click()
-    assert rig.win.roi == EMPTY_CORNER and config.load_settings()["roi"] == EMPTY_CORNER.to_list()
-
-    rig.win.edit_btn.click()
-    rig.drag(rig.pos(0.1, 0.1), rig.pos(0.4, 0.4))
-    rig.win._escape()
-    assert rig.win.roi == EMPTY_CORNER and not rig.win._editing
+def test_switching_product_changes_the_rules(cut_rig):
+    win = cut_rig.win
+    win.profiles.put(Profile(name="Ten digits", sn_pattern=r"^\d{10}$", panel_enabled=False))
+    win._fill_profile_combo()
+    image, _ = cut_scene(SIX, size=SIZE)
+    cut_rig.show(image)
+    assert wait_until(lambda: all(b.sn for b in win._scene.boards) and len(win._scene.boards) == 6)
+    win._profile_chosen(win.profile_combo.findText("Ten digits"))
+    assert win.profile.name == "Ten digits"
+    assert wait_until(lambda: win._scene.boards and all(b.sn is None for b in win._scene.boards))
 
 
-def test_clear_box_goes_back_to_scanning_the_whole_frame(rig):
-    rig.win._apply_scan_area(EMPTY_CORNER)
-    rig.win.edit_btn.click()
-    rig.win.clear_btn.click()
-    rig.win.edit_btn.click()
-    rig.arm()
-    assert rig.win.roi is None and config.load_settings()["roi"] is None
-    assert wait_until(lambda: rig.win.session_count == 1)
+def test_typed_single_board_capture(cut_rig):
+    cut_rig.arm()
+    cut_rig.win.manual_entry.setText("HAND/TYPED:1")
+    cut_rig.win.capture_btn.click()
+    assert wait_until(lambda: cut_rig.win.session_count == 1)
+    assert (cut_rig.captures / "HAND_TYPED_1" / "HAND_TYPED_1_attempt_1.jpg").exists()
+    assert cut_rig.win.manual_entry.text() == ""
 
 
-def test_scan_area_is_restored_on_next_launch(rig, qapp):
-    rig.win._apply_scan_area(ITEM2_BOX)
-    again = MainWindow(DemoCamera(320, 240), config.load_settings(), demo=True)
-    try:
-        assert again.roi == ITEM2_BOX
-    finally:
-        again.close()
-
-
-def test_manual_capture_saves_under_the_typed_barcode(rig):
-    rig.show(None)                        # nothing in view
-    rig.win._apply_scan_area(EMPTY_CORNER)
-    rig.arm()
-    rig.win.manual_entry.setText("HAND/TYPED:1")
-    rig.win.capture_btn.click()
-
-    assert wait_until(lambda: rig.win.session_count == 1)
-    assert [p.name for p in rig.files()] == ["HAND_TYPED_1_attempt_1.jpg"]
-    assert "manual entry" in (rig.files()[0].parent / "log.txt").read_text(encoding="utf-8")
-    assert rig.win.manual_entry.text() == ""
-
-
-def test_manual_capture_is_blocked_while_stopped_and_needs_a_barcode(rig):
-    rig.show(None)
-    rig.win.manual_entry.setText("X1")
-    assert not rig.win.capture_btn.isEnabled()
-    rig.win._manual_capture()             # Enter in the field must not bypass Stop
-    QTest.qWait(500)
-    assert rig.files() == []
-
-    rig.arm()
-    rig.win.manual_entry.clear()
-    rig.win.capture_btn.click()           # empty field
-    assert rig.boxes and rig.boxes[-1][0] == "warning" and rig.files() == []
-
-
-def test_save_failure_is_reported_not_swallowed(rig, tmp_path):
+def test_save_failure_is_reported(cut_rig, tmp_path):
     blocker = tmp_path / "not_a_folder"
-    blocker.write_text("a file where the output folder should be")
-    rig.win.settings["output_dir"] = str(blocker)
-    rig.win._apply_scan_area(ITEM2_BOX)
-    rig.arm()
-
-    assert wait_until(lambda: any(kind == "critical" for kind, _ in rig.boxes))
-    assert rig.win.session_count == 0
-    assert "Save failed" in rig.boxes[-1][1][1]
-    assert rig.win.engine.tick(time.monotonic()).status.kind in ("failed", "already", "watching")
+    blocker.write_text("x")
+    cut_rig.win.settings["output_dir"] = str(blocker)
+    image, _ = cut_scene(SIX, size=SIZE)
+    cut_rig.show(image)
+    cut_rig.arm()
+    assert wait_until(lambda: any(kind == "critical" for kind, _ in cut_rig.boxes))
+    assert cut_rig.win.session_count == 0
 
 
-def test_saved_barcode_shows_in_the_history_and_counter(rig):
-    rig.win._apply_scan_area(ITEM2_BOX)
-    rig.arm()
-    assert wait_until(lambda: rig.win.session_count == 1)
-    assert rig.win.history_box.count() == 1
-    assert rig.win.count_label.text() == "1"
+def test_settings_reach_the_engine_tracker_and_camera(cut_rig):
+    win = cut_rig.win
+    win._apply_settings({"capture_delay_seconds": 3.0, "alert_delay_seconds": 5.0, "barcode_stable_reads": 4,
+                         "show_all_barcodes": True})
+    assert (win.engine.capture_delay, win.engine.alert_delay, win.tracker.stable_reads) == (3.0, 5.0, 4)
+    assert win.view._show_codes is True
+    win._apply_settings({"white_balance": "auto"})
+    assert cut_rig.camera.applied and cut_rig.camera.applied[-1].white_balance == "auto"
 
 
-def test_settings_changes_reach_the_engine_and_file(rig, monkeypatch):
-    win = rig.win
-    applied, reconnects = [], []
-    monkeypatch.setattr(win.camera, "apply_settings", applied.append)
-    monkeypatch.setattr(win, "_reconnect", lambda: reconnects.append(1))
-
-    win._apply_settings({"capture_delay_seconds": 3.0, "barcode_lost_reset_seconds": 4.0,
-                         "barcode_stable_reads": 3, "output_dir": "/somewhere/else"})
-    assert (win.engine.capture_delay, win.engine.lost_reset) == (3.0, 4.0)
-    assert config.load_settings()["output_dir"] == "/somewhere/else"
-    assert not applied and not reconnects
-
-    win._apply_settings({"exposure_auto": False, "exposure_us": 4000.0})
-    assert len(applied) == 1 and applied[0].exposure_us == 4000.0 and not reconnects
-
-    win._apply_settings({"camera_serial": "DA999"})
-    assert reconnects == [1]
+def test_camera_warnings_are_visible_then_clear(cut_rig):
+    cut_rig.camera.warnings = ["could not set Gamma"]
+    assert wait_until(cut_rig.win.warn_label.isVisible)
+    assert cut_rig.win.warn_label.text() == "⚠ 1 camera setting not applied"
+    cut_rig.camera.warnings = []
+    assert wait_until(lambda: not cut_rig.win.warn_label.isVisible())
 
 
 def test_window_closes_cleanly_with_a_save_in_flight(qapp, tmp_path, monkeypatch):
+    rig = make_rig(qapp, tmp_path, monkeypatch, Profile(name="C", panel_enabled=False))
+    image, _ = cut_scene(SIX, size=SIZE)
+    rig.show(image)
+    rig.arm()
+    assert wait_until(lambda: rig.win.engine._saving or rig.win.session_count > 0)
+    rig.win.close()
+    assert not rig.win.worker.isRunning()
+    assert list(rig.captures.rglob("*_full.jpg")), "the capture being written was finished before exit"
+
+
+def test_legacy_scan_area_moves_into_the_first_profile(qapp, tmp_path, monkeypatch):
     monkeypatch.setattr(config, "SETTINGS_PATH", tmp_path / "settings.json")
     settings = config.load_settings()
-    settings.update(output_dir=str(tmp_path / "captures"), capture_delay_seconds=0.2)
-    camera = DemoCamera(1368, 912)
-    camera._current_serial = lambda: "SN-DEMO-0002"
-    win = MainWindow(camera, settings, demo=True)
-    win.show()
-    assert wait_until(lambda: win.engine._saving or win.session_count > 0, timeout=10)
-    win.close()
-    assert not win.worker.isRunning()
-    assert list((tmp_path / "captures").rglob("*.jpg")), "the image being written was finished before exit"
-
-
-def test_png_capture_is_saved_full_resolution_and_lossless(rig):
-    rig.win.settings["image_format"] = "png"
-    rig.win._apply_scan_area(ITEM2_BOX)
-    rig.arm()
-    assert wait_until(lambda: rig.win.session_count == 1)
-
-    png = rig.captures / "SN-DEMO-0002" / "SN-DEMO-0002_attempt_1.png"
-    assert png.exists() and png.read_bytes()[:4] == b"\x89PNG"
-    assert cv2.imdecode(np.fromfile(str(png), np.uint8), cv2.IMREAD_COLOR).shape[:2] == (912, 1368)
-    assert "PNG lossless" in (png.parent / "log.txt").read_text(encoding="utf-8")
-    assert [p.suffix for p in rig.files("*attempt*")] == [".png"]
-
-
-def test_changing_format_mid_session_keeps_numbering(rig):
-    rig.win._apply_scan_area(ITEM2_BOX)
-    rig.arm()
-    assert wait_until(lambda: rig.win.session_count == 1)
-    rig.win.settings["image_format"] = "png"
-    rig.show(None)
-    QTest.qWait(1200)
-    rig.show("SN-DEMO-0002")
-    assert wait_until(lambda: rig.win.session_count == 2)
-    assert [p.name for p in rig.files("*attempt*")] == ["SN-DEMO-0002_attempt_1.jpg", "SN-DEMO-0002_attempt_2.png"]
-
-
-def test_camera_warnings_are_visible_then_clear(rig):
-    win = rig.win
-    assert not win.warn_label.isVisible()
-
-    rig.camera.warnings = ["could not set Gamma"]
-    assert wait_until(win.warn_label.isVisible)
-    assert win.warn_label.text() == "⚠ 1 camera setting not applied"
-    assert "could not set Gamma" in win.warn_label.toolTip() and "--features" in win.warn_label.toolTip()
-
-    rig.camera.warnings = ["a", "b"]
-    assert wait_until(lambda: "2 camera settings" in win.warn_label.text())
-
-    rig.camera.warnings = []
-    assert wait_until(lambda: not win.warn_label.isVisible())
-
-
-def test_white_balance_and_gamma_changes_are_applied_to_the_camera_live(rig, monkeypatch):
-    applied = []
-    monkeypatch.setattr(rig.win.camera, "apply_settings", applied.append)
-
-    rig.win._apply_settings({"white_balance": "auto"})
-    rig.win._apply_settings({"gamma_override": True, "gamma": 2.2})
-    assert [(a.white_balance, a.gamma_override, a.gamma) for a in applied] == [
-        ("auto", False, 1.0), ("auto", True, 2.2)]
-
-    rig.win._apply_settings({"image_format": "png", "jpeg_quality": 70})   # nothing camera-side changed
-    assert len(applied) == 2
-    saved = config.load_settings()
-    assert (saved["white_balance"], saved["gamma"], saved["image_format"]) == ("auto", 2.2, "png")
+    settings["roi"] = [0.1, 0.2, 0.3, 0.4]
+    win = MainWindow(StageCamera(), settings)
+    try:
+        assert win.roi == Roi(0.1, 0.2, 0.3, 0.4)
+        assert (tmp_path / "profiles.json").exists()
+    finally:
+        win.close()

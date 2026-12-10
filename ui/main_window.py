@@ -1,4 +1,5 @@
-"""The operator window: live view, scan-area editing, Start/Stop, history."""
+"""The operator window: live view with numbered boards, scan-area editing,
+product profiles, Start/Stop, operator alerts and history."""
 import time
 from collections import deque
 from datetime import datetime
@@ -8,6 +9,7 @@ from PySide6.QtCore import Qt, QThreadPool, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QFontMetrics, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
+    QComboBox,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -20,33 +22,43 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+import board_geometry
 import config as config_module
 import roi as roi_mod
 from barcode_scanner import BACKEND_NAME
+from board_tracker import BoardTracker, Scene, SceneBoard
 from capture_engine import CaptureEngine
+from capture_session import sanitize_sn
 from hik_camera import CameraSettings
+from profiles import ProfileStore
+from ui.manual_sn_dialog import ManualSnDialog
+from ui.profile_dialog import ProfileDialog
 from ui.settings_dialog import SettingsDialog
 from ui.theme import C, mono, pill_style, sans
 from ui.video_view import VideoView
-from ui.workers import SaveSignals, SaveTask, VisionWorker
+from ui.workers import SaveSignals, SceneSaveTask, VisionWorker
 
 TICK_MS = 30
 HISTORY_LIMIT = 10
 STALE_FRAME_SECONDS = 3.0
+ALERT_BEEP_MS = 2500
 
-# engine status kind -> (pill text, pill colour, barcode-readout colour)
+# engine status kind -> (pill text, pill colour, readout colour)
 PILLS = {
     "stopped": ("STOPPED", "muted", "dim"),
     "paused": ("PAUSED", "muted", "dim"),
-    "countdown": ("BARCODE FOUND", "warn", "text"),
+    "countdown": ("ALL BOARDS READ", "warn", "text"),
     "saving": ("SAVING…", "accent", "text"),
     "saved": ("SAVED", "ok", "ok"),
     "failed": ("SAVE FAILED", "err", "dim"),
     "blocked": ("CAMERA NOT READY", "err", "dim"),
     "already": ("ALREADY CAPTURED", "accent", "muted"),
+    "reading": ("READING BOARDS…", "accent", "text"),
+    "attention": ("NEEDS ATTENTION", "err", "err"),
     "unreadable": ("BARCODE UNREADABLE", "warn", "dim"),
     "watching": ("WATCHING", "accent", "dim"),
 }
+SOURCE_COLOURS = {"read": "ok", "manual": "warn", "none": "err", "conflict": "err"}
 
 
 def _card():
@@ -78,29 +90,48 @@ def _button(text, variant=None, callback=None):
     return button
 
 
+def _beep():
+    try:
+        import winsound
+
+        winsound.MessageBeep(winsound.MB_ICONHAND)
+    except Exception:   # not Windows (or no sound device)
+        QApplication.beep()
+
+
 class MainWindow(QMainWindow):
-    def __init__(self, camera, settings, demo=False):
+    def __init__(self, camera, settings, demo=False, profiles=None):
         super().__init__()
         self.setWindowTitle("Barcode Image Capture")
-        self.resize(1360, 880)
-        self.setMinimumSize(1100, 720)
+        self.resize(1440, 900)
+        self.setMinimumSize(1180, 740)
 
         self.camera = camera
         self.settings = settings
         self.demo = demo
+        if profiles is None:
+            profiles = ProfileStore.load(config_module.profiles_path(), legacy_roi=settings.get("roi"))
+            profiles.set_active(settings.get("active_profile", ""))
+        self.profiles = profiles
 
-        self.engine = CaptureEngine(settings["capture_delay_seconds"],
-                                    settings["barcode_lost_reset_seconds"])
-        self.roi = roi_mod.Roi.from_list(settings.get("roi"))
-        self.session_count = 0
-        self.history = []
+        self.engine = CaptureEngine(settings["capture_delay_seconds"], settings["barcode_lost_reset_seconds"],
+                                    settings["alert_delay_seconds"])
+        self.tracker = BoardTracker(settings["barcode_stable_reads"], settings["barcode_lost_reset_seconds"])
+        self.session_count = 0      # captures
+        self.session_boards = 0     # boards in those captures
+        self.history = []           # (time, title, attempt, boards)
 
+        self._scene = Scene()
+        self._geometry_samples = []
         self._editing = False
         self._dialog_open = False
         self._have_frame = False
         self._result_times = deque(maxlen=12)
         self._shown_status = None
         self._shown_warnings = ()
+        self._shown_alert = None
+        self._boards_signature = None
+        self._before = (None, "")   # (scene key, "captured before" note)
 
         self.pool = QThreadPool(self)
         self.pool.setMaxThreadCount(1)        # saves run one at a time, in order
@@ -111,19 +142,33 @@ class MainWindow(QMainWindow):
         self._build_ui()
         self._refresh_buttons()
         self.view.set_roi(self.roi)
+        self.view.set_show_codes(bool(settings["show_all_barcodes"]))
 
-        self.worker = VisionWorker(camera, settings["barcode_stable_reads"], self.roi, self)
+        self.worker = VisionWorker(camera, self.profile, self)
         self.worker.resultReady.connect(self._on_result)
         self.worker.start()
 
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._tick)
         self.timer.start(TICK_MS)
+        self.beep_timer = QTimer(self)
+        self.beep_timer.setInterval(ALERT_BEEP_MS)
+        self.beep_timer.timeout.connect(_beep)
 
         QShortcut(QKeySequence("F2"), self, activated=self._toggle_running)
         QShortcut(QKeySequence("F3"), self, activated=self._toggle_edit)
         QShortcut(QKeySequence("F5"), self, activated=self._reconnect)
         QShortcut(QKeySequence("Escape"), self, activated=self._escape)
+
+    # ---------- profile ----------
+
+    @property
+    def profile(self):
+        return self.profiles.active_profile
+
+    @property
+    def roi(self):
+        return roi_mod.Roi.from_list(self.profile.scan_area)
 
     # ---------- layout ----------
 
@@ -157,13 +202,28 @@ class MainWindow(QMainWindow):
         title = QLabel("BARCODE CAPTURE")
         title.setObjectName("title")
         subtitle = QLabel("DEMO MODE · synthetic camera" if self.demo
-                          else "one image per barcode, saved in the barcode's own folder")
+                          else "every board numbered and saved under its serial number")
         subtitle.setObjectName("subtitle")
         if self.demo:
             subtitle.setStyleSheet(f"color: {C['warn']};")
         titles.addWidget(title)
         titles.addWidget(subtitle)
         header.addLayout(titles)
+        header.addSpacing(18)
+
+        product = QVBoxLayout()
+        product.setSpacing(2)
+        product.addWidget(_caption("PRODUCT"))
+        row = QHBoxLayout()
+        self.profile_combo = QComboBox()
+        self.profile_combo.setMinimumWidth(230)
+        self.profile_combo.setFocusPolicy(Qt.NoFocus)
+        self.profile_combo.activated.connect(self._profile_chosen)
+        row.addWidget(self.profile_combo)
+        row.addWidget(_button("Profiles…", "ghost", self._open_profiles))
+        product.addLayout(row)
+        header.addLayout(product)
+        self._fill_profile_combo()
         header.addStretch()
 
         self.pill = QLabel()
@@ -206,9 +266,26 @@ class MainWindow(QMainWindow):
         bar.addWidget(self.live_chip)
         layout.addLayout(bar)
 
+        self.alert = QFrame()
+        self.alert.setStyleSheet(f"QFrame {{ background: {C['err']}; border-radius: 10px; }}"
+                                 "QLabel { color: white; font-weight: 700; }")
+        alert_row = QHBoxLayout(self.alert)
+        alert_row.setContentsMargins(16, 10, 10, 10)
+        self.alert_text = QLabel()
+        self.alert_text.setWordWrap(True)
+        alert_row.addWidget(self.alert_text, 1)
+        self.alert_panel_btn = _button("Enter panel code", None, self._edit_panel)
+        self.alert_anyway_btn = _button("Capture anyway", None, self._capture_anyway)
+        for button in (self.alert_panel_btn, self.alert_anyway_btn):
+            alert_row.addWidget(button)
+        self.alert.hide()
+        layout.addWidget(self.alert)
+
         self.view = VideoView()
         self.view.editChanged.connect(self._refresh_buttons)
         self.view.editFinished.connect(self._finish_edit)
+        self.view.frameClicked.connect(self._on_frame_clicked)
+        self.view.panelClicked.connect(self._edit_panel)
         layout.addWidget(self.view, 1)
         return card
 
@@ -219,9 +296,10 @@ class MainWindow(QMainWindow):
 
         left = QVBoxLayout()
         left.setSpacing(0)
-        left.addWidget(_caption("BARCODE"))
+        self.readout_caption = _caption("BOARDS")
+        left.addWidget(self.readout_caption)
         self.sn_label = QLabel("—")
-        self.sn_label.setFont(mono(30, 700))
+        self.sn_label.setFont(mono(26, 700))
         left.addWidget(self.sn_label)
         layout.addLayout(left, 1)
 
@@ -230,59 +308,82 @@ class MainWindow(QMainWindow):
         self.detail_label = QLabel("")
         self.detail_label.setFont(sans(11, 700))
         self.detail_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.detail_label.setWordWrap(True)
         self.progress = QProgressBar()
         self.progress.setRange(0, 1000)
         self.progress.setTextVisible(False)
         self.progress.setFixedWidth(360)
         right.addWidget(self.detail_label)
-        right.addWidget(self.progress)
+        right.addWidget(self.progress, 0, Qt.AlignRight)
         layout.addLayout(right)
         return card
 
     def _build_sidebar(self):
         side = QWidget()
-        side.setFixedWidth(310)
+        side.setFixedWidth(330)
         layout = QVBoxLayout(side)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(14)
 
         counter = _card()
         box = QVBoxLayout(counter)
-        box.setContentsMargins(18, 14, 18, 14)
+        box.setContentsMargins(18, 12, 18, 12)
         box.setSpacing(0)
-        box.addWidget(_caption("CAPTURED THIS SESSION"))
+        box.addWidget(_caption("BOARDS CAPTURED THIS SESSION"))
+        row = QHBoxLayout()
         self.count_label = QLabel("0")
         self.count_label.setObjectName("bigcount")
-        box.addWidget(self.count_label)
+        row.addWidget(self.count_label)
+        self.captures_label = QLabel("")
+        self.captures_label.setObjectName("hint")
+        row.addWidget(self.captures_label, 1, Qt.AlignBottom | Qt.AlignRight)
+        box.addLayout(row)
         layout.addWidget(counter)
+
+        boards = _card()
+        box = QVBoxLayout(boards)
+        box.setContentsMargins(14, 14, 14, 14)
+        box.setSpacing(6)
+        self.boards_caption = _caption("BOARDS IN VIEW")
+        self.boards_caption.setContentsMargins(4, 0, 0, 0)
+        box.addWidget(self.boards_caption)
+        self.boards_box = QVBoxLayout()
+        self.boards_box.setSpacing(4)
+        box.addLayout(self.boards_box)
+        box.addStretch()
+        self.anyway_btn = _button("Capture anyway", "ghost", self._capture_anyway)
+        self.anyway_btn.setToolTip("Save what is in view now, even with boards not read")
+        box.addWidget(self.anyway_btn)
+        layout.addWidget(boards, 3)
 
         recent = _card()
         box = QVBoxLayout(recent)
         box.setContentsMargins(14, 14, 14, 14)
-        box.setSpacing(8)
+        box.setSpacing(6)
         title = _caption("RECENT CAPTURES")
         title.setContentsMargins(4, 0, 0, 0)
         box.addWidget(title)
         self.history_box = QVBoxLayout()
-        self.history_box.setSpacing(6)
+        self.history_box.setSpacing(4)
         box.addLayout(self.history_box)
         box.addStretch()
         box.addWidget(_button("Open captures folder", "ghost", self._open_folder))
-        layout.addWidget(recent, 1)
+        layout.addWidget(recent, 2)
         self._render_history()
+        self._render_boards()
         return side
 
     def _build_footer(self):
         footer = QHBoxLayout()
         footer.setSpacing(10)
 
-        label = QLabel("Manual barcode")
+        label = QLabel("Single board, typed")
         label.setStyleSheet(f"color: {C['muted']};")
         footer.addWidget(label)
         self.manual_entry = QLineEdit()
-        self.manual_entry.setPlaceholderText("type it if the label is damaged")
+        self.manual_entry.setPlaceholderText("SN, if nothing can be read")
         self.manual_entry.setFont(mono(11))
-        self.manual_entry.setFixedWidth(300)
+        self.manual_entry.setFixedWidth(260)
         self.manual_entry.returnPressed.connect(self._manual_capture)
         footer.addWidget(self.manual_entry)
         self.capture_btn = _button("Capture now", "primary", self._manual_capture)
@@ -300,44 +401,94 @@ class MainWindow(QMainWindow):
 
     # ---------- small renderers ----------
 
+    def _fill_profile_combo(self):
+        self.profile_combo.blockSignals(True)
+        self.profile_combo.clear()
+        self.profile_combo.addItems(self.profiles.names)
+        self.profile_combo.setCurrentText(self.profiles.active)
+        self.profile_combo.blockSignals(False)
+
     def _refresh_output_label(self):
         path = self.settings["output_dir"]
-        shown = QFontMetrics(self.output_label.font()).elidedText(f"saving to  {path}", Qt.ElideMiddle, 380)
+        shown = QFontMetrics(self.output_label.font()).elidedText(f"saving to  {path}", Qt.ElideMiddle, 340)
         self.output_label.setText(shown)
         self.output_label.setToolTip(path)
 
-    def _render_history(self):
-        while self.history_box.count():
-            item = self.history_box.takeAt(0)
+    @staticmethod
+    def _clear_layout(layout):
+        while layout.count():
+            item = layout.takeAt(0)
             if item.widget():
                 item.widget().deleteLater()
 
+    def _render_history(self):
+        self._clear_layout(self.history_box)
         if not self.history:
             empty = QLabel("nothing captured yet")
             empty.setObjectName("hint")
             empty.setContentsMargins(4, 4, 0, 0)
             self.history_box.addWidget(empty)
             return
-
         metrics = QFontMetrics(mono(10, 700))
-        for stamp, sn, attempt in self.history[:HISTORY_LIMIT]:
+        for stamp, title, attempt, boards in self.history[:HISTORY_LIMIT]:
             row = QFrame()
             row.setStyleSheet(f"QFrame {{ background: {C['panel_alt']}; border-radius: 8px; }}")
             line = QHBoxLayout(row)
-            line.setContentsMargins(10, 7, 10, 7)
+            line.setContentsMargins(10, 6, 10, 6)
             when = QLabel(stamp)
             when.setFont(mono(9))
             when.setStyleSheet(f"color: {C['dim']};")
-            name = QLabel(metrics.elidedText(sn, Qt.ElideMiddle, 130))
+            name = QLabel(metrics.elidedText(title, Qt.ElideMiddle, 150))
             name.setFont(mono(10, 700))
-            name.setToolTip(sn)
-            count = QLabel(f"#{attempt}")
+            name.setToolTip(title)
+            count = QLabel(f"{boards}× #{attempt}")
             count.setFont(sans(9, 700))
             count.setStyleSheet(f"color: {C['ok']};")
             line.addWidget(when)
             line.addWidget(name, 1)
             line.addWidget(count)
             self.history_box.addWidget(row)
+
+    def _render_boards(self):
+        scene = self._scene
+        expected = self.profile.expected_boards
+        signature = (tuple((b.number, b.track_id, b.sn, b.source) for b in scene.boards), expected)
+        if signature == self._boards_signature:
+            return
+        self._boards_signature = signature
+        self._clear_layout(self.boards_box)
+
+        with_sn = sum(1 for b in scene.boards if b.sn)
+        total = len(scene.boards)
+        of = f"/{expected}" if expected else ""
+        self.boards_caption.setText(f"BOARDS IN VIEW   {with_sn}/{total}{of if expected and expected != total else ''}"
+                                    if total else "BOARDS IN VIEW")
+        self.anyway_btn.setEnabled(total > 0)
+        if not scene.boards:
+            empty = QLabel("no boards in view")
+            empty.setObjectName("hint")
+            empty.setContentsMargins(4, 4, 0, 0)
+            self.boards_box.addWidget(empty)
+            return
+        for board in scene.boards[:24]:
+            colour = SOURCE_COLOURS.get(board.source, "err")
+            text = board.sn or ("two SNs read - click" if board.source == "conflict" else "NOT READ - click to enter")
+            tag = {"read": "", "manual": "typed", "none": "", "conflict": ""}[board.source]
+            button = QPushButton(f"{board.number:>2}   {text}" + (f"   ({tag})" if tag else ""))
+            button.setFocusPolicy(Qt.NoFocus)
+            button.setCursor(Qt.PointingHandCursor)
+            button.setFont(mono(10, 700))
+            button.setStyleSheet(
+                f"QPushButton {{ text-align: left; padding: 6px 10px; border-radius: 7px; "
+                f"background: {C['panel_alt']}; color: {C[colour] if colour != 'ok' else C['text']}; "
+                f"border: 1px solid {C[colour] if colour != 'ok' else C['panel_alt']}; }}"
+                f"QPushButton:hover {{ background: {C['panel_hi']}; }}")
+            button.clicked.connect(lambda _=False, tid=board.track_id: self._edit_board(tid))
+            self.boards_box.addWidget(button)
+        if len(scene.boards) > 24:
+            more = QLabel(f"… and {len(scene.boards) - 24} more")
+            more.setObjectName("hint")
+            self.boards_box.addWidget(more)
 
     def _refresh_buttons(self):
         running, editing = self.engine.running, self._editing
@@ -361,6 +512,7 @@ class MainWindow(QMainWindow):
 
         self.capture_btn.setEnabled(running and not editing)
         self.manual_entry.setEnabled(not editing)
+        self.profile_combo.setEnabled(not editing)
 
     def _set_pill(self, text, colour_key):
         key = (text, colour_key)
@@ -369,40 +521,95 @@ class MainWindow(QMainWindow):
             self.pill.setText(f"●  {text}")
             self.pill.setStyleSheet(pill_style(colour_key))
 
+    def _captured_before(self, scene):
+        """A note when these boards (or this panel) were saved before - a re-scan becomes a new attempt."""
+        if scene.key == self._before[0]:
+            return self._before[1]
+        out = Path(self.settings["output_dir"])
+        if self.profile.panel_enabled and scene.panel:
+            seen = [scene.panel] if (out / sanitize_sn(scene.panel)).is_dir() else []
+        else:
+            seen = [b.sn for b in scene.boards if b.sn and (out / sanitize_sn(b.sn)).is_dir()]
+        note = ""
+        if seen:
+            note = f"{seen[0]} captured before" if len(seen) == 1 else f"{len(seen)} of these captured before"
+            note += " - it will be saved as a new attempt"
+        self._before = (scene.key, note)
+        return note
+
     def _render_status(self, status):
-        text, pill_colour, sn_colour = PILLS[status.kind]
+        text, pill_colour, readout_colour = PILLS[status.kind]
         if status.kind == "paused" and self._editing:
             text, pill_colour = "EDITING SCAN AREA", "warn"
         self._set_pill(text, pill_colour)
 
-        self.sn_label.setText(status.sn or "—")
-        self.sn_label.setStyleSheet(f"color: {C[sn_colour]};")
+        scene = status.scene if not status.scene.empty else self._scene
+        boards = scene.boards
+        if self.profile.panel_enabled:
+            self.readout_caption.setText(f"PANEL  ·  {len(boards)} board{'s' if len(boards) != 1 else ''}"
+                                         if boards else "PANEL")
+            readout = scene.panel or "—"
+        else:
+            self.readout_caption.setText("BOARD" if len(boards) == 1 else "BOARDS")
+            readout = (boards[0].sn or "—") if len(boards) == 1 else (f"{len(boards)} boards" if boards else "—")
+        self.sn_label.setText(readout)
+        self.sn_label.setStyleSheet(f"color: {C[readout_colour]};")
 
         detail, detail_colour, fraction = "", "muted", 0.0
         if status.kind == "countdown":
             detail, detail_colour, fraction = f"capturing in {status.remaining:.1f} s", "warn", status.fraction
+            before = self._captured_before(status.scene)
+            if before:
+                detail += f"   ·   {before}"
         elif status.kind == "stopped":
             detail = "Press START (F2) to begin capturing"
         elif status.kind == "paused":
-            detail = "Editing the scan area…" if self._editing else "Settings are open"
+            detail = "Editing the scan area…" if self._editing else "A dialog is open"
         elif status.kind == "saving":
-            detail = "Writing the image to disk…"
-        elif status.kind == "saved":
+            detail = "Writing the images to disk…"
+        elif status.kind in ("saved",):
             detail, detail_colour = status.detail, "ok"
-        elif status.kind == "failed":
+        elif status.kind in ("failed", "blocked", "attention"):
             detail, detail_colour = status.detail, "err"
-        elif status.kind == "blocked":
-            detail, detail_colour = status.detail, "err"
+        elif status.kind == "reading":
+            read = sum(1 for b in boards if b.sn)
+            detail = f"Reading… {read} of {len(boards)} boards have an SN"
         elif status.kind == "already":
-            detail = "Remove the item to capture again"
+            detail = "Already saved - take the boards away to capture again"
         elif status.kind == "unreadable":
-            detail, detail_colour = "Too small or blurred - move closer or zoom in", "warn"
+            detail, detail_colour = "Barcode too small or blurred - move closer or zoom in", "warn"
         elif status.kind == "watching":
-            detail = ("Present an item with a barcode inside the scan area" if self.roi
-                      else "Draw a scan area with  ✎ Edit area  for faster, more reliable reading")
+            detail = ("Place the boards inside the scan area" if self.roi
+                      else "Place the boards in view (or draw a scan area with  ✎ Edit area)")
         self.detail_label.setText(detail)
         self.detail_label.setStyleSheet(f"color: {C[detail_colour]};")
         self.progress.setValue(int(min(max(fraction, 0.0), 1.0) * 1000))
+
+    def _render_alert(self, status):
+        """The red banner (and beep) when the boards need the operator."""
+        show = status.kind == "attention" and bool(self.settings["alerts_enabled"])
+        problems = status.problems if show else ()
+        if problems == self._shown_alert:
+            return
+        starting = show and not self._shown_alert
+        self._shown_alert = problems
+        if not show:
+            self.alert.hide()
+            self.beep_timer.stop()
+            return
+        lines = list(problems[:3])
+        if len(problems) > 3:
+            lines.append(f"… and {len(problems) - 3} more")
+        self.alert_text.setText("\n".join(lines))
+        self.alert_panel_btn.setVisible(any("Panel" in p for p in problems))
+        self.alert.show()
+        if self.settings["alert_sound"]:
+            if starting:
+                _beep()
+            if not self.beep_timer.isActive():
+                self.beep_timer.start()
+        else:
+            self.beep_timer.stop()
 
     def _update_live_chip(self, now):
         if not self.camera.connected:
@@ -414,7 +621,7 @@ class MainWindow(QMainWindow):
             if len(self._result_times) >= 3:
                 span = self._result_times[-1] - self._result_times[0]
                 if span > 0:
-                    fps = f"  ·  {(len(self._result_times) - 1) / span:.1f} fps"
+                    fps = f"  ·  {(len(self._result_times) - 1) / span:.1f} scans/s"
             text, colour = f"LIVE{fps}", "ok"
         self.live_chip.setText(text)
         self.live_chip.setStyleSheet(f"color: {C[colour]}; font-weight: 700; font-size: 9pt;")
@@ -441,17 +648,27 @@ class MainWindow(QMainWindow):
 
     # ---------- the loop ----------
 
+    def _refresh_scene(self, now, raw_detected=True, unreadable=False):
+        self._scene = self.tracker.scene(self.profile.panel_enabled, self.profile.expected_boards)
+        self.view.set_scene(self._scene, self.profile.panel_enabled)
+        self._render_boards()
+        self.engine.observe(now, self._scene, raw_detected, unreadable)
+
     def _on_result(self, result):
         now = time.monotonic()
         self._have_frame = True
         self._result_times.append(now)
         self.view.show_frame(result.preview, *result.frame_size)
-        if result.generation != self.worker.generation:
-            return   # scanned under settings that have since changed (old scan area...)
-        self.view.set_overlays(result.detections, result.unreadable_rect)
-        if result.scanned:
-            self.engine.observe(now, result.stable_sn, result.raw_detected,
-                                unreadable=result.unreadable_rect is not None and not result.detections)
+        if result.generation != self.worker.generation or not result.scanned:
+            return   # scanned under settings that have since changed (old scan area / profile)
+        scan = result.scan
+        self.tracker.update(now, scan)
+        if scan.strategy == "outlines":
+            self._geometry_samples = [board_geometry.measure(b.box, b.sn_code)
+                                      for b in scan.boards if b.box is not None and b.sn_code is not None]
+        self.view.set_overlays(scan.codes, result.unreadable_rect)
+        self._refresh_scene(now, result.raw_detected,
+                            unreadable=result.unreadable_rect is not None and not scan.codes)
 
     def _tick(self):
         now = time.monotonic()
@@ -465,9 +682,10 @@ class MainWindow(QMainWindow):
 
         tick = self.engine.tick(now, self._blocked_reason())
         self._render_status(tick.status)
+        self._render_alert(tick.status)
         self._update_live_chip(now)
-        if tick.capture_sn:
-            self._request_capture(tick.capture_sn, "automatic (barcode read in the scan area)")
+        if tick.capture is not None:
+            self._request_capture(tick.capture, "automatic (every board read)")
 
     def _blocked_reason(self):
         if not self.camera.connected:
@@ -479,63 +697,126 @@ class MainWindow(QMainWindow):
     # ---------- capturing ----------
 
     def _scan_area_text(self):
-        if self.roi is None:
+        roi = self.roi
+        if roi is None:
             return "whole frame"
-        return f"x {self.roi.x:.1%}, y {self.roi.y:.1%}, w {self.roi.w:.1%}, h {self.roi.h:.1%} of the frame"
+        return f"x {roi.x:.1%}, y {roi.y:.1%}, w {roi.w:.1%}, h {roi.h:.1%} of the frame"
 
-    def _request_capture(self, sn, trigger):
+    def _learn_geometry(self):
+        """Cut boards were just captured with their outlines: remember where a
+        board sits relative to its SN, so panels of this product get crops too."""
+        samples = [s for s in self._geometry_samples if s]
+        if not samples:
+            return
+        profile = self.profile
+        profile.geometry = board_geometry.learn(samples, profile.geometry)
+        self.profiles.save()
+        self.worker.set_profile(profile)
+
+    def _request_capture(self, scene, trigger, panel_mode=None):
         now = time.monotonic()
         frame = self.camera.latest()
         if frame is None:
             self.engine.report_failed("no frame available from the camera", now)
             return
+        if panel_mode is None:
+            panel_mode = self.profile.panel_enabled
+        if not panel_mode and self.tracker.strategy == "outlines":
+            self._learn_geometry()
         details = {
             **self.camera.details(),
             "Trigger": trigger,
+            "Product profile": self.profile.name,
             "Scan area": self._scan_area_text(),
             "Capture delay": f"{self.settings['capture_delay_seconds']:.1f} s",
         }
-        self.pool.start(SaveTask(self.save_signals, self.settings["output_dir"], sn, frame,
-                                 details, self.settings["jpeg_quality"], self.settings["image_format"]))
+        self.pool.start(SceneSaveTask(self.save_signals, self.settings["output_dir"], scene, frame, panel_mode,
+                                      details, self.settings["jpeg_quality"], self.settings["image_format"]))
 
-    def _on_saved(self, saved, sn):
+    def _on_saved(self, saved, title):
         self.session_count += 1
-        self.count_label.setText(str(self.session_count))
-        self.history.insert(0, (datetime.now().strftime("%H:%M:%S"), sn, saved.attempt))
+        self.session_boards += len(saved.boards)
+        self.count_label.setText(str(self.session_boards))
+        self.captures_label.setText(f"in {self.session_count} capture{'s' if self.session_count != 1 else ''}")
+        self.history.insert(0, (datetime.now().strftime("%H:%M:%S"), title, saved.attempt, len(saved.boards)))
         del self.history[HISTORY_LIMIT:]
         self._render_history()
-        self.engine.report_saved(sn, saved.attempt, time.monotonic())
+        self._before = (None, "")
+        self.engine.report_saved(title, saved.attempt, time.monotonic())
 
-    def _on_save_failed(self, message, sn):
+    def _on_save_failed(self, message, title):
         self.engine.report_failed(message, time.monotonic())
         self._modal(lambda: QMessageBox.critical(
-            self, "Save failed", f"Could not save the image for {sn}:\n\n{message}\n\n"
+            self, "Save failed", f"Could not save the images for {title}:\n\n{message}\n\n"
             f"Output folder: {self.settings['output_dir']}"))
 
+    def _capture_anyway(self):
+        if not self.engine.running or self._editing:
+            return
+        scene = self.engine.force_capture(time.monotonic())
+        if scene is not None:
+            self._request_capture(scene, "capture anyway (operator)")
+
     def _manual_capture(self):
+        """One board whose label cannot be read at all: the operator types the SN."""
         if not self.engine.running or self._editing:
             return  # Enter in the field must not bypass Stop
         sn = self.manual_entry.text().strip()
         if not sn:
-            self._modal(lambda: QMessageBox.warning(self, "Manual capture", "Enter a barcode first."))
+            self._modal(lambda: QMessageBox.warning(self, "Manual capture", "Enter a serial number first."))
             return
         blocked = self._blocked_reason()
         if blocked:
             self._modal(lambda: QMessageBox.critical(self, "Capture failed", f"Cannot capture: {blocked}."))
             return
-        self.engine.begin_capture(sn, time.monotonic())
-        self._request_capture(sn, "manual entry")
+        scene = Scene((SceneBoard(1, -1, sn, "manual"),), None, "off", (), True, ("", (sn,)))
+        self.engine.begin_capture(scene.key, time.monotonic())
+        self._request_capture(scene, "manual entry", panel_mode=False)
         self.manual_entry.clear()
 
     def _modal(self, show):
-        """Run a blocking message box with auto-capture held off."""
+        """Run a blocking dialog with auto-capture held off; returns what `show` returns."""
         self._dialog_open = True
         self._update_pause()
         try:
-            show()
+            return show()
         finally:
             self._dialog_open = False
             self._update_pause()
+
+    # ---------- operator input for unread codes ----------
+
+    def _on_frame_clicked(self, x, y):
+        if self._editing or self._dialog_open:
+            return
+        track_id = self.tracker.track_at((x, y))
+        if track_id is not None:
+            self._edit_board(track_id)
+
+    def _edit_board(self, track_id):
+        if self._editing or self._dialog_open:
+            return
+        board = next((b for b in self._scene.boards if b.track_id == track_id), None)
+        if board is None:
+            return
+        dialog = ManualSnDialog(self, f"Board {board.number}", f"Board {board.number}: enter its serial number",
+                                board.sn or "", self.profile.sn_regex())
+        if self._modal(dialog.exec):
+            value = dialog.value()
+            if value is not None:
+                self.tracker.set_manual(track_id, value or None)
+                self._refresh_scene(time.monotonic())
+
+    def _edit_panel(self):
+        if self._editing or self._dialog_open:
+            return
+        dialog = ManualSnDialog(self, "Panel code", "Enter the panel's code", self._scene.panel or "",
+                                self.profile.panel_regex())
+        if self._modal(dialog.exec):
+            value = dialog.value()
+            if value is not None:
+                self.tracker.set_panel_manual(value or None)
+                self._refresh_scene(time.monotonic())
 
     # ---------- start / stop ----------
 
@@ -589,28 +870,55 @@ class MainWindow(QMainWindow):
             self._finish_edit(False)
 
     def _apply_scan_area(self, box):
-        self.roi = box
-        self.settings["roi"] = box.to_list() if box else None
-        config_module.save_settings(self.settings)
-        self.worker.set_scan_area(box)
+        self.profile.scan_area = box.to_list() if box else None
+        self.profiles.save()
+        self._profile_changed()
+
+    # ---------- profiles ----------
+
+    def _profile_changed(self):
+        """Something about the active profile changed: re-read everything from it."""
+        self.worker.set_profile(self.profile)
+        self.tracker.reset()
         self.engine.reset_observation()
-        self.view.set_roi(box)
+        self.view.set_roi(self.roi)
+        self._boards_signature = None
+        self._before = (None, "")
+        self._refresh_scene(time.monotonic(), raw_detected=False)
+
+    def _profile_chosen(self, index):
+        name = self.profile_combo.itemText(index)
+        if name and name != self.profiles.active:
+            self.profiles.set_active(name)
+            self.profiles.save()
+            if not self.demo:
+                self.settings["active_profile"] = name
+                config_module.save_settings(self.settings)
+            self._profile_changed()
+
+    def _open_profiles(self):
+        if self._editing or self._dialog_open:
+            return
+        dialog = ProfileDialog(self, self.profiles)
+        if self._modal(dialog.exec):
+            profiles, active = dialog.result_profiles()
+            self.profiles.profiles = profiles
+            self.profiles.set_active(active)
+            self.profiles.save()
+            if not self.demo:
+                self.settings["active_profile"] = self.profiles.active
+                config_module.save_settings(self.settings)
+            self._fill_profile_combo()
+            self._profile_changed()
 
     # ---------- settings / camera ----------
 
     def _open_settings(self):
         if self._editing or self._dialog_open:
             return
-        self._dialog_open = True
-        self._update_pause()
-        try:
-            dialog = SettingsDialog(self, self.settings, demo=self.demo,
-                                    on_balance_once=self.camera.balance_once)
-            if dialog.exec():
-                self._apply_settings(dialog.values())
-        finally:
-            self._dialog_open = False
-            self._update_pause()
+        dialog = SettingsDialog(self, self.settings, demo=self.demo, on_balance_once=self.camera.balance_once)
+        if self._modal(dialog.exec):
+            self._apply_settings(dialog.values())
 
     def _apply_settings(self, new):
         old = self.settings
@@ -623,7 +931,11 @@ class MainWindow(QMainWindow):
 
         self.engine.capture_delay = old["capture_delay_seconds"]
         self.engine.lost_reset = old["barcode_lost_reset_seconds"]
-        self.worker.set_stable_reads(old["barcode_stable_reads"])
+        self.engine.alert_delay = old["alert_delay_seconds"]
+        self.tracker.stable_reads = max(1, int(old["barcode_stable_reads"]))
+        self.tracker.lost_after = old["barcode_lost_reset_seconds"]
+        self.view.set_show_codes(bool(old["show_all_barcodes"]))
+        self._shown_alert = None
         self._refresh_output_label()
 
         if device_changed:
@@ -651,6 +963,7 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event):
         self.timer.stop()
+        self.beep_timer.stop()
         self.worker.requestInterruption()
         self.worker.wait(3000)
         self.pool.waitForDone(15000)   # let any image still being written finish

@@ -1,0 +1,103 @@
+"""Saving several boards at once: folder layouts for panel mode ON and OFF."""
+import math
+
+import cv2
+import numpy as np
+
+from board_geometry import BoardBox
+from board_tracker import Scene, SceneBoard
+from capture_session import save_scene_capture
+from synthetic_boards import cut_scene
+
+SNS = [f"1234952{i}" for i in range(3)]
+
+
+def _scene(truth, panel=None, unread=(), boxes=True):
+    boards = []
+    for i, t in enumerate(truth, start=1):
+        sn = None if t["sn"] in unread else t["sn"]
+        box = BoardBox(t["center"], t["size"], math.radians(-t["angle"])) if boxes else None
+        boards.append(SceneBoard(i, i, sn, "read" if sn else "none", box, t["center"]))
+    key = (panel or "", tuple(b.sn or "?" for b in boards))
+    return Scene(tuple(boards), panel, "read" if panel else "off", (), True, key)
+
+
+def _read(path):
+    return cv2.imdecode(np.fromfile(str(path), np.uint8), cv2.IMREAD_COLOR)
+
+
+def test_panel_mode_makes_a_panel_folder_with_a_subfolder_per_board(tmp_path):
+    image, truth = cut_scene(SNS, size=(1800, 900), cols=3, angles=[0, 4, -4])
+    saved = save_scene_capture(str(tmp_path), _scene(truth, panel="1234T56T7654321-000626"), image, panel_mode=True)
+
+    folder = tmp_path / "1234T56T7654321-000626"
+    assert saved.folder == folder and saved.attempt == 1
+    names = sorted(p.name for p in folder.iterdir())
+    assert names == sorted(["01_12349520", "02_12349521", "03_12349522", "log.txt",
+                            "1234T56T7654321-000626_attempt_1_full.jpg",
+                            "1234T56T7654321-000626_attempt_1_labeled.jpg",
+                            "1234T56T7654321-000626_attempt_1_boards.txt"])
+    crop = _read(folder / "02_12349521" / "12349521_attempt_1.jpg")
+    assert abs(crop.shape[1] - truth[1]["size"][0] * 1.06) < 6 and abs(crop.shape[0] - truth[1]["size"][1] * 1.06) < 6
+    assert _read(folder / "1234T56T7654321-000626_attempt_1_full.jpg").shape[:2] == image.shape[:2]
+
+    listing = (folder / "1234T56T7654321-000626_attempt_1_boards.txt").read_text().splitlines()
+    assert "No\tSN\tSource\tImage" in listing
+    assert "1\t12349520\tread\t1234T56T7654321-000626/01_12349520/12349520_attempt_1.jpg" in listing
+
+
+def test_the_same_panel_again_is_attempt_2_and_nothing_is_overwritten(tmp_path):
+    image, truth = cut_scene(SNS, size=(1800, 900), cols=3, angles=[0, 0, 0])
+    first = save_scene_capture(str(tmp_path), _scene(truth, panel="P1"), image, panel_mode=True)
+    second = save_scene_capture(str(tmp_path), _scene(truth, panel="P1"), image, panel_mode=True)
+    assert (first.attempt, second.attempt) == (1, 2)
+    assert (tmp_path / "P1" / "01_12349520" / "12349520_attempt_2.jpg").exists()
+    assert (tmp_path / "P1" / "P1_attempt_1_full.jpg").exists()
+    log = (tmp_path / "P1" / "log.txt").read_text()
+    assert "Attempt 1" in log and "Attempt 2" in log
+
+
+def test_cut_boards_get_their_own_folders_plus_a_batch_folder(tmp_path):
+    image, truth = cut_scene(SNS, size=(1800, 900), cols=3, angles=[0, 4, -4])
+    saved = save_scene_capture(str(tmp_path), _scene(truth), image, panel_mode=False,
+                               details={"Camera": "test"})
+    assert saved.title == "BATCH_12349520"
+    for sn in SNS:
+        board = tmp_path / sn / f"{sn}_attempt_1.jpg"
+        assert board.exists()
+        assert _read(board).shape[0] > _read(board).shape[1]     # the upright portrait crop, not the whole picture
+        assert "Batch: BATCH_12349520 attempt 1" in (tmp_path / sn / "log.txt").read_text()
+    batch = sorted(p.name for p in (tmp_path / "BATCH_12349520").iterdir())
+    assert batch == ["BATCH_12349520_attempt_1_boards.txt", "BATCH_12349520_attempt_1_full.jpg",
+                     "BATCH_12349520_attempt_1_labeled.jpg", "log.txt"]
+
+
+def test_unread_boards_saved_with_capture_anyway_are_marked_not_read(tmp_path):
+    image, truth = cut_scene(SNS, size=(1800, 900), cols=3, angles=[0, 0, 0])
+    save_scene_capture(str(tmp_path), _scene(truth, panel="P2", unread=("12349521",)), image, panel_mode=True)
+    assert (tmp_path / "P2" / "02_NOT_READ" / "NOT_READ_attempt_1.jpg").exists()
+    assert "2\tNOT_READ\tnone" in (tmp_path / "P2" / "P2_attempt_1_boards.txt").read_text()
+
+    save_scene_capture(str(tmp_path / "off"), _scene(truth, unread=("12349521",)), image, panel_mode=False)
+    assert (tmp_path / "off" / "BATCH_12349520" / "BATCH_12349520_attempt_1_02_NOT_READ.jpg").exists()
+    assert not (tmp_path / "off" / "NOT_READ").exists()
+
+
+def test_missing_panel_code_still_saves_under_a_clear_name(tmp_path):
+    image, truth = cut_scene(SNS, size=(1800, 900), cols=3, angles=[0, 0, 0])
+    saved = save_scene_capture(str(tmp_path), _scene(truth, panel=None), image, panel_mode=True)
+    assert saved.title == "NO_PANEL_12349520"
+
+
+def test_boards_without_an_outline_get_the_full_picture_in_their_folder(tmp_path):
+    image, truth = cut_scene(SNS, size=(1800, 900), cols=3, angles=[0, 0, 0])
+    save_scene_capture(str(tmp_path), _scene(truth, boxes=False), image, panel_mode=False)
+    assert _read(tmp_path / "12349520" / "12349520_attempt_1.jpg").shape[:2] == image.shape[:2]
+    assert "no outline found" in (tmp_path / "12349520" / "log.txt").read_text()
+
+
+def test_png_format_applies_to_every_file(tmp_path):
+    image, truth = cut_scene(SNS[:1], size=(900, 900), cols=1, angles=[0])
+    save_scene_capture(str(tmp_path), _scene(truth, panel="P3"), image, panel_mode=True, image_format="png")
+    assert (tmp_path / "P3" / "P3_attempt_1_full.png").exists()
+    assert (tmp_path / "P3" / "01_12349520" / "12349520_attempt_1.png").exists()

@@ -87,6 +87,9 @@ def test_values_reflect_the_edited_fields(fake, make_dialog):
     dialog.delay.setValue(2.5)
     dialog.lost_reset.setValue(3)
     dialog.stable_reads.setValue(4)
+    dialog.alerts_enabled.setChecked(False)
+    dialog.alert_delay.setValue(4.5)
+    dialog.show_all.setChecked(True)
 
     assert dialog.values() == {
         "output_dir": "D:/Boards", "image_format": "png", "jpeg_quality": 80, "camera_serial": "",
@@ -94,6 +97,7 @@ def test_values_reflect_the_edited_fields(fake, make_dialog):
         "white_balance": "auto", "gamma_override": True, "gamma": 2.2,
         "acquisition_fps": 12.0, "capture_delay_seconds": 2.5,
         "barcode_lost_reset_seconds": 3.0, "barcode_stable_reads": 4,
+        "alerts_enabled": False, "alert_sound": True, "alert_delay_seconds": 4.5, "show_all_barcodes": True,
     }
     assert set(dialog.values()) <= set(config.DEFAULT_SETTINGS)   # nothing unknown leaks into settings.json
 
@@ -181,3 +185,10 @@ def test_dialog_is_tall_enough_for_its_wrapped_notes(fake, make_dialog):
     for spin in (dialog.exposure_us, dialog.gain_db, dialog.fps, dialog.delay):
         assert spin.height() >= spin.sizeHint().height() - 2, "a control was squashed"
     dialog.close()
+
+
+def test_alert_sound_and_delay_follow_the_alert_switch(fake, make_dialog):
+    dialog = make_dialog(None, settings(alerts_enabled=True))
+    assert dialog.alert_sound.isEnabled() and dialog.alert_delay.isEnabled()
+    dialog.alerts_enabled.setChecked(False)
+    assert not dialog.alert_sound.isEnabled() and not dialog.alert_delay.isEnabled()

@@ -18,7 +18,12 @@ DEFAULT_SETTINGS = {
     "image_format": "jpg",        # "jpg" or "png" (lossless, larger and slower to write)
     "jpeg_quality": 95,
     "barcode_stable_reads": 2,
-    "roi": None,                  # scan area [x, y, w, h] as 0..1 fractions, or null = whole frame
+    "alerts_enabled": True,       # red banner when boards need the operator
+    "alert_sound": True,          # ...and a beep
+    "alert_delay_seconds": 2.0,   # how long a problem must last before the alert
+    "show_all_barcodes": False,   # draw every code, not just the chosen SNs (for setting up rules)
+    "active_profile": "",
+    "roi": None,                  # legacy: the scan area now lives in the product profile
 }
 
 SETTINGS_PATH = Path(__file__).resolve().parent / "settings.json"
@@ -41,3 +46,8 @@ def load_settings() -> dict:
 
 def save_settings(settings: dict) -> None:
     SETTINGS_PATH.write_text(json.dumps(settings, indent=2), encoding="utf-8")
+
+
+def profiles_path() -> Path:
+    """profiles.json lives next to settings.json."""
+    return SETTINGS_PATH.with_name("profiles.json")

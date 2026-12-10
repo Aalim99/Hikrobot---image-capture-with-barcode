@@ -1,8 +1,19 @@
-"""Saving a captured image to disk under its barcode folder.
+"""Saving captures to disk under barcode-named folders.
 
-Layout:
+One board (save_capture):
     {output_dir}/{barcode}/{barcode}_attempt_{N}.jpg   (or .png)
     {output_dir}/{barcode}/log.txt          (one block appended per attempt)
+
+Several boards at once (save_scene_capture), panel mode ON:
+    {out}/{PANEL}/{PANEL}_attempt_N_full.jpg       the whole picture
+    {out}/{PANEL}/{PANEL}_attempt_N_labeled.jpg    numbers + SNs drawn on it
+    {out}/{PANEL}/{PANEL}_attempt_N_boards.txt     No / SN / how it was read / file
+    {out}/{PANEL}/log.txt
+    {out}/{PANEL}/01_{SN}/{SN}_attempt_N.jpg       crop of board 1 ...
+
+Panel mode OFF (boards already cut):
+    {out}/{SN}/{SN}_attempt_N.jpg  + log.txt        crop, one folder per board
+    {out}/BATCH_{first SN}/BATCH_{first SN}_attempt_N_full / _labeled / _boards.txt
 
 Every capture (including the first) is numbered, so a re-scan of the same
 barcode just gets the next attempt number and nothing already on disk is
@@ -16,6 +27,9 @@ from datetime import datetime
 from pathlib import Path
 
 import cv2
+
+import annotate
+from board_geometry import crop_board
 
 IMAGE_FORMATS = ("jpg", "png")
 PNG_COMPRESSION = 1   # fastest; higher levels barely shrink a 20 MP photo but cost seconds
@@ -42,7 +56,8 @@ def sanitize_sn(raw_sn: str) -> str:
 
 
 def next_attempt_number(folder: Path, clean_sn: str) -> int:
-    pattern = re.compile(rf"^{re.escape(clean_sn)}_attempt_(\d+)\.(?:jpg|png)$", re.IGNORECASE)
+    pattern = re.compile(rf"^{re.escape(clean_sn)}_attempt_(\d+)(?:_(?:full|labeled|boards))?\.(?:jpg|png|txt)$",
+                         re.IGNORECASE)
     numbers = []
     if folder.is_dir():
         for entry in folder.iterdir():
@@ -116,3 +131,104 @@ def save_capture(
         log.write("\n".join(lines) + "\n\n")
 
     return SavedCapture(folder, image_path, attempt)
+
+
+# ---------- several boards ----------
+
+@dataclass(frozen=True)
+class SceneSaved:
+    title: str                 # folder title: the panel code, or BATCH_<first SN>
+    folder: Path
+    attempt: int
+    boards: tuple              # (number, sn or None, saved image path or None)
+
+
+def _first_sn(scene):
+    return next((b.sn for b in scene.boards if b.sn), None)
+
+
+def save_scene_capture(
+    output_dir: str,
+    scene,
+    image_bgr,
+    panel_mode: bool,
+    details: dict | None = None,
+    image_format: str = "jpg",
+    jpeg_quality: int = 95,
+    when: datetime | None = None,
+) -> SceneSaved:
+    """Write a multi-board capture; see the layouts in the module docstring.
+
+    Boards without an SN (only possible with 'Capture anyway') are saved as
+    NOT_READ. Boards with no outline are listed but get no crop - in panel
+    mode OFF their own folder then gets the full picture instead.
+    """
+    when = when or datetime.now()
+    ext = image_format
+    first = _first_sn(scene)
+    if panel_mode:
+        title = sanitize_sn(scene.panel) if scene.panel else f"NO_PANEL_{sanitize_sn(first or 'NO_SN')}"
+    else:
+        title = f"BATCH_{sanitize_sn(first or 'NO_SN')}"
+
+    folder = Path(output_dir) / title
+    folder.mkdir(parents=True, exist_ok=True)
+    attempt = next_attempt_number(folder, title)
+    stem = f"{title}_attempt_{attempt}"
+
+    _write_atomic(folder / f"{stem}_full.{ext}", encode_image(image_bgr, ext, jpeg_quality))
+    labeled = annotate.draw_scene(image_bgr, scene)
+    _write_atomic(folder / f"{stem}_labeled.{ext}", encode_image(labeled, ext, jpeg_quality))
+
+    stamp = when.strftime("%Y-%m-%d %H:%M:%S")
+    saved_boards = []
+    for board in scene.boards:
+        crop = crop_board(image_bgr, board.box) if board.box is not None else None
+        name = sanitize_sn(board.sn) if board.sn else "NOT_READ"
+        if panel_mode:
+            sub = folder / f"{board.number:02d}_{name}"
+            sub.mkdir(exist_ok=True)
+            path = None
+            if crop is not None:
+                path = sub / f"{name}_attempt_{attempt}.{ext}"
+                _write_atomic(path, encode_image(crop, ext, jpeg_quality))
+        elif board.sn:
+            board_details = {
+                "Batch": f"{title} attempt {attempt}, board {board.number} of {len(scene.boards)}",
+                "SN source": board.source,
+                "Crop": "board outline" if crop is not None else "no outline found - full picture saved",
+                **(details or {}),
+            }
+            path = save_capture(output_dir, board.sn, crop if crop is not None else image_bgr,
+                                details=board_details, jpeg_quality=jpeg_quality, when=when,
+                                image_format=image_format).image_path
+        else:
+            path = None
+            if crop is not None:
+                path = folder / f"{stem}_{board.number:02d}_NOT_READ.{ext}"
+                _write_atomic(path, encode_image(crop, ext, jpeg_quality))
+        saved_boards.append((board.number, board.sn, path))
+
+    lines = [f"Captured {stamp}", f"Panel: {scene.panel or '-'}", "", "No\tSN\tSource\tImage"]
+    for (number, sn, path), board in zip(saved_boards, scene.boards):
+        image_name = path.relative_to(Path(output_dir)).as_posix() if path else "-"
+        lines.append(f"{number}\t{sn or 'NOT_READ'}\t{board.source}\t{image_name}")
+    _write_atomic(folder / f"{stem}_boards.txt", ("\n".join(lines) + "\n").encode("utf-8"))
+
+    log = [f"=== Attempt {attempt} - {stamp} ===",
+           f"Mode: {'panel' if panel_mode else 'cut boards'}",
+           f"Panel: {scene.panel or '-'}",
+           f"Boards: {len(scene.boards)} ({sum(1 for b in scene.boards if b.sn)} with SN)",
+           f"Image: {stem}_full.{ext} ({image_bgr.shape[1]}x{image_bgr.shape[0]}, "
+           + ("PNG lossless" if ext == "png" else f"JPEG quality {jpeg_quality}") + ")"]
+    for label, value in (details or {}).items():
+        log.append(f"{label}: {value}")
+    if scene.problems:
+        log.append("Captured with problems: " + "; ".join(scene.problems))
+    if any(b.box is None for b in scene.boards):
+        log.append("Crops: not made for every board - the board outline is unknown. For joined panels the "
+                   "app learns it after capturing this product's boards cut (panel mode OFF) once.")
+    with open(folder / "log.txt", "a", encoding="utf-8") as handle:
+        handle.write("\n".join(log) + "\n\n")
+
+    return SceneSaved(title, folder, attempt, tuple(saved_boards))

@@ -1,0 +1,362 @@
+"""Multi-board reading: rules, outlines, geometry, layout and tracking.
+
+Scenes come from synthetic_boards (drawn boards whose labels carry the SN
+plus another code that is NOT the SN), decoded with the real barcode reader.
+"""
+import math
+
+import cv2
+import numpy as np
+import pytest
+
+import board_finder
+import board_geometry
+from barcode_scanner import Detection, scan_frame
+from board_geometry import BoardBox
+from board_layout import BoardObs, PanelScan, build_scan, reading_order
+from board_rules import classify, is_2d
+from board_tracker import BoardTracker
+from frame import Frame
+from profiles import Profile
+from synthetic_boards import cut_scene, panel_scene
+
+SNS = [f"1234952{i}" for i in range(6)]
+PREVIEW = 1600
+
+
+def decode(image):
+    return scan_frame(Frame(image, "BGR8"), None, check_unreadable=False).detections
+
+
+def preview(image):
+    scale = PREVIEW / max(image.shape[:2])
+    return cv2.resize(image, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA), scale
+
+
+def outlines(image, detections=(), tolerance=18.0):
+    """Board outlines, seeded like the app does: one seed per board = its SN code."""
+    small, scale = preview(image)
+    sn_codes = classify(detections, Profile()).sn
+    seeds = [board_geometry.code_center(d) for d in sn_codes]
+    return board_finder.find_separate_boards(small, scale, seeds, tolerance)
+
+
+def truth_box(t):
+    return BoardBox(t["center"], t["size"], math.radians(-t["angle"]))
+
+
+def iou(a, b):
+    area, _ = cv2.intersectConvexConvex(a.corners, b.corners)
+    return area / (a.area + b.area - area)
+
+
+def nearest(boxes, point):
+    return min(boxes, key=lambda b: math.hypot(b.center[0] - point[0], b.center[1] - point[1]))
+
+
+# ---------- rules ----------
+
+@pytest.mark.parametrize("name,expected", [
+    ("QRCode", True), ("DataMatrix", True), ("Aztec", True), ("PDF417", True), ("QRCODE", True),
+    ("QR-Code", True), ("MicroQRCode", True), ("Code128", False), ("EAN13", False), ("ITF", False), ("LINEAR", False),
+])
+def test_2d_or_1d(name, expected):
+    assert is_2d(name) is expected
+
+
+def _det(text, sym="Code128", center=(100, 100)):
+    x, y = center
+    return Detection(text, (x - 50, y - 5, 100, 10), sym, ((x - 50, y), (x + 50, y), (x + 50, y + 2), (x - 50, y + 2)))
+
+
+def test_only_the_code_matching_the_profile_is_the_sn():
+    codes = [_det("12349524"), _det("7654321"), _det("PN1000001"), _det("UPN-SAMPLE-0001"),
+             _det("1234T56T7654321-000626", "DataMatrix")]
+    result = classify(codes, Profile())
+    assert [d.text for d in result.sn] == ["12349524"]
+    assert [d.text for d in result.panel] == ["1234T56T7654321-000626"]
+    assert len(result.other) == 3
+
+
+def test_panel_code_is_ignored_when_panel_mode_is_off():
+    result = classify([_det("PANEL-1", "QRCode")], Profile(panel_enabled=False))
+    assert result.panel == [] and len(result.other) == 1
+
+
+def test_2d_board_sn_and_2d_panel_are_told_apart_by_pattern():
+    profile = Profile(board_code="2d", sn_pattern=r"^SN\d{6}$", panel_pattern=r"^PNL-")
+    codes = [_det("SN123456", "DataMatrix"), _det("PNL-77", "QRCode"), _det("12349524"), _det("JUNK", "QRCode")]
+    result = classify(codes, profile)
+    assert [d.text for d in result.sn] == ["SN123456"]
+    assert [d.text for d in result.panel] == ["PNL-77"]
+    assert {d.text for d in result.other} == {"12349524", "JUNK"}
+
+
+def test_an_invalid_pattern_matches_nothing_instead_of_crashing():
+    assert classify([_det("12349524")], Profile(sn_pattern="([")).sn == []
+
+
+# ---------- board outlines (cut boards) ----------
+
+def test_every_cut_board_is_found_with_its_outline():
+    image, truth = cut_scene(SNS, angles=[-6, 4, 0, 7, -3, 2])
+    boxes = outlines(image, decode(image))
+    assert len(boxes) == 6
+    for t in truth:
+        assert iou(truth_box(t), nearest(boxes, t["center"])) > 0.9
+
+
+def test_a_board_with_an_unreadable_label_is_still_found():
+    image, truth = cut_scene(SNS, unreadable=("12349523",))
+    detections = decode(image)
+    assert "12349523" not in {d.text for d in detections}
+    boxes = outlines(image, detections)
+    assert len(boxes) == 6
+    missing = next(t for t in truth if t["sn"] == "12349523")
+    assert iou(truth_box(missing), nearest(boxes, missing["center"])) > 0.9
+
+
+@pytest.mark.parametrize("background", [(40, 40, 40), (200, 120, 60), (230, 230, 230)])
+def test_works_on_other_plain_backgrounds(background):
+    image, truth = cut_scene(SNS[:3], background=background, cols=3, angles=[0, 3, -3])
+    boxes = outlines(image, decode(image))
+    assert len(boxes) == 3
+
+
+def test_touching_boards_are_split_by_their_codes():
+    image, truth = cut_scene(SNS[:2], size=(1400, 900), cols=2, angles=[0, 0])
+    # push the second board against the first
+    shift = int(truth[1]["center"][0] - truth[0]["center"][0] - truth[0]["size"][0]) - 2
+    m = np.float32([[1, 0, -shift], [0, 1, 0]])
+    right = cv2.warpAffine(image, m, (image.shape[1], image.shape[0]), borderValue=(245, 245, 245))
+    combined = image.copy()
+    half = int(truth[0]["center"][0] + truth[0]["size"][0] / 2) + 1
+    combined[:, half:] = right[:, half:]
+    boxes = outlines(combined, decode(combined))
+    assert len(boxes) == 2
+
+
+def test_an_empty_background_has_no_boards():
+    image = np.full((900, 1200, 3), 245, np.uint8)
+    cv2.circle(image, (600, 450), 4, (0, 0, 0), -1)     # a speck of dust
+    assert outlines(image) == []
+
+
+# ---------- geometry ----------
+
+def test_box_corners_and_contains():
+    box = BoardBox((100, 100), (60, 20), math.radians(30))
+    assert box.contains((100, 100)) and not box.contains((140, 100))
+    rebuilt = BoardBox.from_points(box.corners)
+    assert iou(box, rebuilt) > 0.98
+
+
+def test_crop_turns_a_tilted_board_upright_and_keeps_it_whole():
+    image = np.full((600, 800, 3), 255, np.uint8)
+    box = BoardBox((400, 300), (300, 120), math.radians(12))
+    cv2.fillPoly(image, [box.corners.astype(np.int32)], (0, 0, 255))
+    crop = board_geometry.crop_board(image, box, margin=0.05)
+    h, w = crop.shape[:2]
+    assert abs(w - 330) <= 2 and abs(h - 132) <= 2
+    inner = crop[int(h * 0.15):int(h * 0.85), int(w * 0.1):int(w * 0.9)]
+    assert (inner[:, :, 2] > 200).mean() > 0.97 and (inner[:, :, 0] < 60).mean() > 0.97
+
+
+def test_crop_never_turns_a_board_more_than_45_degrees():
+    image = np.zeros((400, 400, 3), np.uint8)
+    portrait = BoardBox((200, 200), (300, 100), math.radians(88))   # really an upright portrait board
+    crop = board_geometry.crop_board(image, portrait, margin=0)
+    assert crop.shape[0] > crop.shape[1]
+
+
+def test_learned_geometry_places_the_board_from_its_code_alone():
+    box = BoardBox((500, 400), (300, 700), math.radians(-90 + 5))
+    theta = math.radians(5)
+    cx, cy = 450, 520
+    det = Detection("12349524", (0, 0, 1, 1), "Code128",
+                    ((cx - 60 * math.cos(theta), cy - 60 * math.sin(theta)),
+                     (cx + 60 * math.cos(theta), cy + 60 * math.sin(theta)), (0, 0), (0, 0)))
+    geometry = board_geometry.learn([board_geometry.measure(box, det)])
+    placed = board_geometry.project(geometry, det)
+    assert placed.source == "learned" and iou(placed, box) > 0.98
+
+
+def test_no_code_direction_means_no_projection():
+    det = Detection("12349524", (0, 0, 10, 10), "Code128")
+    assert board_geometry.measure(BoardBox((0, 0), (1, 1), 0), det) is None
+    assert board_geometry.project({"dx": 0, "dy": 0, "w": 1, "h": 1}, det) is None
+
+
+def test_learning_keeps_a_bounded_history_and_uses_the_median():
+    samples = [{"dx": 10.0, "dy": 0.0, "w": 100.0, "h": 50.0}] * 5 + [{"dx": 999.0, "dy": 0.0, "w": 100.0, "h": 50.0}]
+    geometry = board_geometry.learn(samples)
+    assert geometry["dx"] == 10.0 and geometry["samples"] == 6
+    many = board_geometry.learn(samples * 20, geometry, keep=40)
+    assert many["samples"] == 40
+
+
+# ---------- layout ----------
+
+def test_one_sn_per_board_numbered_left_to_right_with_the_panel_code():
+    image, _ = panel_scene(SNS)
+    scan = build_scan(decode(image), Profile())
+    assert scan.strategy == "codes"
+    assert [b.sn for b in scan.boards] == SNS
+    assert scan.panel is not None and scan.panel.text == "PANEL-0001"
+
+
+def test_grid_is_numbered_row_by_row_from_the_top_left():
+    image, truth = panel_scene(SNS, cols=3)
+    scan = build_scan(decode(image), Profile())
+    expected = [t["sn"] for t in sorted(truth, key=lambda t: (round(t["center"][1]), t["center"][0]))]
+    assert [b.sn for b in scan.boards] == expected
+
+
+def test_reading_order_tolerates_a_slightly_crooked_row():
+    rng = np.random.default_rng(0)
+    boards = [BoardObs(center=(100 + i * 300, 500 + rng.uniform(-60, 60)), box=BoardBox((0, 0), (250, 500), 0))
+              for i in range(6)]
+    ordered = reading_order(list(reversed(boards)))
+    assert [b.center[0] for b in ordered] == sorted(b.center[0] for b in boards)
+
+
+def test_outlines_give_every_cut_board_a_box_and_mark_the_unread_one():
+    image, truth = cut_scene(SNS, unreadable=("12349523",))
+    detections = decode(image)
+    scan = build_scan(detections, Profile(panel_enabled=False), outlines(image, detections))
+    assert scan.strategy == "outlines" and len(scan.boards) == 6
+    assert all(b.box is not None for b in scan.boards)
+    assert sorted(b.sn for b in scan.boards if b.sn) == sorted(set(SNS) - {"12349523"})
+    unread = [b for b in scan.boards if b.sn is None]
+    assert len(unread) == 1
+    expected = next(t for t in truth if t["sn"] == "12349523")
+    assert math.hypot(unread[0].center[0] - expected["center"][0], unread[0].center[1] - expected["center"][1]) < 30
+    # the other code on each label is never taken as the SN
+    assert all(b.sn != "PN1000001" for b in scan.boards)
+
+
+def _learned_profile():
+    image, _ = cut_scene(SNS, angles=[0, 0, 0, 0, 0, 0])
+    detections = decode(image)
+    scan = build_scan(detections, Profile(panel_enabled=False), outlines(image, detections))
+    samples = [board_geometry.measure(b.box, b.sn_code) for b in scan.boards if b.sn_code is not None]
+    return Profile(geometry=board_geometry.learn(samples))
+
+
+def test_learned_geometry_gives_panel_boards_their_outline():
+    profile = _learned_profile()
+    image, truth = panel_scene(SNS)
+    scan = build_scan(decode(image), profile)
+    assert scan.strategy == "learned"
+    for board, t in zip(scan.boards, truth):
+        assert board.sn == t["sn"]
+        assert iou(board.box, truth_box(t)) > 0.85
+
+
+def test_a_gap_in_a_learned_row_is_an_unread_board():
+    profile = _learned_profile()
+    image, truth = panel_scene(SNS, unreadable=("12349522",))
+    scan = build_scan(decode(image), profile)
+    assert [b.sn for b in scan.boards] == ["12349520", "12349521", None, "12349523", "12349524", "12349525"]
+    assert iou(scan.boards[2].box, truth_box(truth[2])) > 0.8
+
+
+def test_a_2d_code_on_a_board_is_not_mistaken_for_the_panel_code():
+    box = BoardBox((100, 100), (100, 100), 0)
+    on_board = _det("PNL-ON-BOARD", "QRCode", (100, 100))
+    on_rail = _det("PNL-RAIL", "QRCode", (400, 20))
+    scan = build_scan([on_board, on_rail, _det("12349524", center=(90, 110))], Profile(), outlines=[box])
+    assert scan.panel.text == "PNL-RAIL"
+
+
+# ---------- tracking across scans ----------
+
+def _scan(*boards, panel=None):
+    obs = [BoardObs(center=c, box=BoardBox(c, (200, 400), 0), sn=sn, sn_candidates=(sn,) if sn else ())
+           for c, sn in boards]
+    return PanelScan(boards=obs, panel=_det(panel, "QRCode") if panel else None)
+
+
+ROW = [((100, 300), "A1"), ((350, 300), "A2"), ((600, 300), "A3")]
+
+
+def test_an_sn_counts_once_read_twice_and_survives_a_missed_scan():
+    tracker = BoardTracker(stable_reads=2)
+    tracker.update(0.0, _scan(*ROW))
+    assert not tracker.scene().complete
+    tracker.update(0.1, _scan(*ROW))
+    assert tracker.scene().complete
+    tracker.update(0.2, _scan(((100, 300), "A1"), ((350, 300), None), ((600, 300), "A3")))
+    scene = tracker.scene()
+    assert scene.complete and [b.sn for b in scene.boards] == ["A1", "A2", "A3"]
+
+
+def test_an_unread_board_is_a_problem_until_the_operator_types_its_sn():
+    tracker = BoardTracker(stable_reads=1)
+    tracker.update(0.0, _scan(((100, 300), "A1"), ((350, 300), None)))
+    scene = tracker.scene()
+    assert not scene.complete and scene.problems == ("Board 2: SN not read - click it to enter",)
+
+    tracker.set_manual(tracker.track_at((350, 300)), " A2 ")
+    scene = tracker.scene()
+    assert scene.complete and scene.boards[1].sn == "A2" and scene.boards[1].source == "manual"
+
+
+def test_two_different_reads_on_one_board_block_the_capture():
+    tracker = BoardTracker(stable_reads=2)
+    for t, sn in enumerate(["A1", "B1", "A1", "B1"]):
+        tracker.update(t * 0.1, _scan(((100, 300), sn)))
+    scene = tracker.scene()
+    assert not scene.complete and scene.boards[0].source == "conflict"
+    assert "two different SNs" in scene.problems[0]
+
+
+def test_boards_taken_away_are_forgotten_with_what_was_typed():
+    tracker = BoardTracker(stable_reads=1, lost_after=1.0)
+    tracker.update(0.0, _scan(((100, 300), None)))
+    tracker.set_manual(tracker.track_at((100, 300)), "TYPED")
+    tracker.update(2.0, _scan())
+    assert tracker.scene().empty
+    tracker.update(2.1, _scan(((100, 300), None)))
+    assert tracker.scene().boards[0].sn is None
+
+
+def test_panel_code_required_read_or_typed():
+    tracker = BoardTracker(stable_reads=1)
+    tracker.update(0.0, _scan(*ROW))
+    scene = tracker.scene(panel_required=True)
+    assert not scene.complete and "Panel barcode not read" in scene.problems[0]
+
+    tracker.update(0.1, _scan(*ROW, panel="PANEL-9"))
+    scene = tracker.scene(panel_required=True)
+    assert scene.complete and scene.panel == "PANEL-9" and scene.key == ("PANEL-9", ("A1", "A2", "A3"))
+
+    tracker.set_panel_manual("TYPED-PANEL")
+    assert tracker.scene(panel_required=True).panel == "TYPED-PANEL"
+
+
+def test_expected_board_count_and_duplicate_sns_are_problems():
+    tracker = BoardTracker(stable_reads=1)
+    tracker.update(0.0, _scan(((100, 300), "A1"), ((350, 300), "A1")))
+    problems = tracker.scene(expected_boards=3).problems
+    assert any("appears on more than one board" in p for p in problems)
+    assert any("Expected 3 boards, found 2" in p for p in problems)
+
+
+def test_numbers_follow_reading_order_and_the_key_is_stable():
+    tracker = BoardTracker(stable_reads=1)
+    tracker.update(0.0, _scan(((600, 300), "C"), ((100, 300), "A"), ((350, 700), "D"), ((350, 300), "B")))
+    scene = tracker.scene()
+    assert [(b.number, b.sn) for b in scene.boards] == [(1, "A"), (2, "B"), (3, "C"), (4, "D")]
+    tracker.update(0.1, _scan(((350, 300), "B"), ((100, 300), "A"), ((600, 300), "C"), ((350, 700), "D")))
+    assert tracker.scene().key == scene.key
+
+
+def test_a_code_of_the_wrong_type_is_never_the_sn_even_if_its_text_matches():
+    # 1D product: a QR that happens to hold 8 digits is not the board SN
+    result = classify([_det("12349524", "QRCode"), _det("12349525")], Profile(panel_enabled=False))
+    assert [d.text for d in result.sn] == ["12349525"]
+    # 2D product: a Code128 with the right text is not the board SN either
+    result = classify([_det("SN123456"), _det("SN123457", "DataMatrix")],
+                      Profile(board_code="2d", sn_pattern=r"^SN\d{6}$", panel_enabled=False))
+    assert [d.text for d in result.sn] == ["SN123457"]

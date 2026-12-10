@@ -1,0 +1,194 @@
+"""Keep track of the boards in view across scans.
+
+One scan rarely reads every label - board 3 is read now, board 5 next time.
+The tracker matches each scan's boards to the ones it already knows (by
+position), so reads add up instead of flickering:
+
+  * an SN counts once it has been read `stable_reads` times on that board
+  * two different SNs both confirmed on one board is a conflict (misread or
+    two labels) and blocks the capture until resolved
+  * the operator can type an SN for a board (or the panel); that wins
+  * a board not seen for `lost_after` seconds is forgotten - the item was
+    taken away - together with anything typed for it
+
+scene() summarises the current state for the capture engine and the UI.
+"""
+from collections import Counter
+from dataclasses import dataclass
+
+import numpy as np
+
+import board_geometry
+from board_layout import reading_order
+
+
+@dataclass(frozen=True)
+class SceneBoard:
+    number: int
+    track_id: int
+    sn: str | None
+    source: str            # "read" | "manual" | "none" | "conflict"
+    box: object = None
+    center: tuple = (0.0, 0.0)
+    candidates: tuple = ()
+
+
+@dataclass(frozen=True)
+class Scene:
+    boards: tuple = ()
+    panel: str | None = None
+    panel_source: str = "none"     # "read" | "manual" | "none" | "off"
+    problems: tuple = ()
+    complete: bool = False
+    key: tuple | None = None       # identity of what would be captured; None = nothing in view
+    strategy: str = "codes"
+
+    @property
+    def empty(self) -> bool:
+        return not self.boards
+
+
+class _Track:
+    def __init__(self, track_id, obs, now):
+        self.id = track_id
+        self.center = obs.center
+        self.box = obs.box
+        self.code_length = board_geometry.code_length(obs.sn_code) if obs.sn_code is not None else None
+        self.votes = Counter()
+        self.manual = None
+        self.last_seen = now
+
+    def tolerance(self):
+        if self.box is not None:
+            return 0.5 * min(self.box.size)
+        return 0.8 * (self.code_length or 50.0)
+
+
+class BoardTracker:
+    def __init__(self, stable_reads: int = 2, lost_after: float = 1.5):
+        self.stable_reads = max(1, stable_reads)
+        self.lost_after = lost_after
+        self.reset()
+
+    def reset(self):
+        self._tracks = {}
+        self._next_id = 1
+        self._panel_votes = Counter()
+        self._panel_manual = None
+        self._panel_last_seen = None
+        self.strategy = "codes"
+
+    # ---------- feeding ----------
+
+    def update(self, now: float, scan):
+        self.strategy = scan.strategy
+        for tid in [t.id for t in self._tracks.values() if now - t.last_seen > self.lost_after]:
+            del self._tracks[tid]
+
+        # greedy nearest matching, closest pairs first
+        pairs = []
+        for i, obs in enumerate(scan.boards):
+            for track in self._tracks.values():
+                d = float(np.hypot(obs.center[0] - track.center[0], obs.center[1] - track.center[1]))
+                if d <= track.tolerance():
+                    pairs.append((d, i, track.id))
+        used_obs, used_tracks = set(), set()
+        for _, i, tid in sorted(pairs):
+            if i in used_obs or tid in used_tracks:
+                continue
+            used_obs.add(i)
+            used_tracks.add(tid)
+            self._refresh(self._tracks[tid], scan.boards[i], now)
+        for i, obs in enumerate(scan.boards):
+            if i not in used_obs:
+                track = _Track(self._next_id, obs, now)
+                self._next_id += 1
+                self._tracks[track.id] = track
+                self._refresh(track, obs, now)
+
+        if scan.panel is not None:
+            self._panel_votes[scan.panel.text] += 1
+            self._panel_last_seen = now
+        elif self._panel_last_seen is not None and now - self._panel_last_seen > self.lost_after:
+            self._panel_votes.clear()
+            self._panel_last_seen = None
+        if not self._tracks:
+            self._panel_manual = None
+
+    def _refresh(self, track, obs, now):
+        track.center = obs.center
+        if obs.box is not None:
+            track.box = obs.box
+        if obs.sn_code is not None:
+            track.code_length = board_geometry.code_length(obs.sn_code)
+        for text in obs.sn_candidates or ((obs.sn,) if obs.sn else ()):
+            track.votes[text] += 1
+        track.last_seen = now
+
+    # ---------- operator input ----------
+
+    def set_manual(self, track_id: int, sn: str | None):
+        if track_id in self._tracks:
+            self._tracks[track_id].manual = (sn or "").strip() or None
+
+    def set_panel_manual(self, text: str | None):
+        self._panel_manual = (text or "").strip() or None
+
+    def track_at(self, point):
+        """The board under `point` (frame pixels), or None."""
+        best, best_d = None, None
+        for track in self._tracks.values():
+            if track.box is not None and track.box.contains(point):
+                return track.id
+            d = float(np.hypot(point[0] - track.center[0], point[1] - track.center[1]))
+            if d <= track.tolerance() and (best_d is None or d < best_d):
+                best, best_d = track.id, d
+        return best
+
+    # ---------- summary ----------
+
+    def _resolve(self, track):
+        if track.manual:
+            return track.manual, "manual", ()
+        confirmed = [sn for sn, n in track.votes.most_common() if n >= self.stable_reads]
+        if len(confirmed) == 1:
+            return confirmed[0], "read", ()
+        if len(confirmed) > 1:
+            return None, "conflict", tuple(confirmed)
+        return None, "none", ()
+
+    def panel(self):
+        if self._panel_manual:
+            return self._panel_manual, "manual"
+        confirmed = [t for t, n in self._panel_votes.most_common() if n >= self.stable_reads]
+        if confirmed:
+            return confirmed[0], "read"
+        return None, "none"
+
+    def scene(self, panel_required: bool = False, expected_boards: int = 0) -> Scene:
+        ordered = reading_order(list(self._tracks.values()))
+        boards = []
+        for number, track in enumerate(ordered, start=1):
+            sn, source, candidates = self._resolve(track)
+            boards.append(SceneBoard(number, track.id, sn, source, track.box, track.center, candidates))
+
+        panel, panel_source = self.panel() if panel_required else (None, "off")
+        problems = []
+        for board in boards:
+            if board.source == "none":
+                problems.append(f"Board {board.number}: SN not read - click it to enter")
+            elif board.source == "conflict":
+                problems.append(f"Board {board.number}: two different SNs read ({' / '.join(board.candidates)})")
+        sns = [b.sn for b in boards if b.sn]
+        for dup in sorted({sn for sn in sns if sns.count(sn) > 1}):
+            problems.append(f"SN {dup} appears on more than one board")
+        if boards and panel_required and not panel:
+            problems.append("Panel barcode not read - click 'Enter panel code'")
+        if boards and expected_boards and len(boards) != expected_boards:
+            problems.append(f"Expected {expected_boards} boards, found {len(boards)}")
+
+        complete = bool(boards) and not problems
+        key = None
+        if boards:
+            key = (panel or "", tuple(b.sn or f"?{b.number}" for b in boards))
+        return Scene(tuple(boards), panel, panel_source, tuple(problems), complete, key, self.strategy)

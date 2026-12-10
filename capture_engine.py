@@ -1,27 +1,37 @@
 """The auto-capture state machine, free of any GUI code so it can be tested.
 
+It works on a *scene* (board_tracker.Scene): every board in view with its
+SN, plus the panel code. A single board is just a scene of one.
+
 States:
 
-  WATCHING   - looking for a barcode in the scan area. A newly-seen,
-               not-already-captured barcode starts a COUNTDOWN.
+  WATCHING   - waiting for a complete scene: every board has an SN, the panel
+               code is there when the profile needs it, the board count is
+               right. A complete, not-already-captured scene starts a COUNTDOWN.
   COUNTDOWN  - configurable delay before the shot, so the operator has time
-               to finish positioning the item. A different barcode appearing
-               mid-countdown restarts it for the new one.
+               to finish positioning. A different scene mid-countdown restarts
+               it; an incomplete one, or the items leaving, cancels it.
 
-After a capture the barcode is suppressed (won't retrigger) until it has
-been out of view for `lost_reset` seconds. That is what lets the same barcode
-be captured again later as a new attempt_N for a genuine re-scan, without
-spamming attempts while the item just sits there already captured.
+After a capture the scene is suppressed (won't retrigger) until the scan area
+has been empty for `lost_reset` seconds. That is what lets the same boards be
+captured again later as a new attempt_N for a genuine re-scan, without
+spamming attempts while they just sit there.
+
+A scene that stays incomplete for `alert_delay` seconds turns into an
+"attention" status, which the UI shows as the red alert banner.
 
 Feed it with observe() whenever a scan finishes and call tick() on a timer.
 """
 from dataclasses import dataclass
+
+from board_tracker import Scene
 
 WATCHING = "WATCHING"
 COUNTDOWN = "COUNTDOWN"
 
 FLASH_SECONDS = 2.5
 STALE_OBSERVATION_SECONDS = 5.0   # a scan result older than this is no longer trusted
+EMPTY_SCENE = Scene()
 
 
 @dataclass(frozen=True)
@@ -29,38 +39,41 @@ class Status:
     """What the UI should show right now. `kind` is one of:
 
     stopped, paused, countdown, saving, saved, failed, blocked, already,
-    unreadable, watching.
+    attention, reading, unreadable, watching.
     """
     kind: str
-    sn: str | None = None        # barcode to show in the big readout
+    scene: Scene = EMPTY_SCENE
     detail: str = ""
     remaining: float = 0.0       # seconds left in a countdown
     fraction: float = 0.0        # 0..1 progress through the countdown
+    problems: tuple = ()
 
 
 @dataclass(frozen=True)
 class Tick:
     status: Status
-    capture_sn: str | None = None  # set on the one tick that should save an image
+    capture: Scene | None = None   # set on the one tick that should save
 
 
 class CaptureEngine:
-    def __init__(self, capture_delay: float = 1.5, lost_reset: float = 1.5):
+    def __init__(self, capture_delay: float = 1.5, lost_reset: float = 1.5, alert_delay: float = 2.0):
         self.capture_delay = capture_delay
         self.lost_reset = lost_reset
+        self.alert_delay = alert_delay
 
         self.running = True    # operator armed the station (Start/Stop)
         self.paused = False    # a dialog / scan-area edit is in progress
 
         self.state = WATCHING
-        self.current_sn = None
+        self.current_key = None
         self.countdown_end = 0.0
-        self.last_captured_sn = None
+        self.last_captured_key = None
         self.last_seen_time = None
 
-        self.stable_sn = None      # barcode confirmed by enough consecutive reads
+        self.scene = EMPTY_SCENE
         self.unreadable = False    # a barcode is visible but cannot be decoded
         self._observed_at = None   # when the last scan result arrived
+        self._problem_since = None
 
         self._saving = False       # a capture was requested and is not written yet
         self._flash_until = 0.0
@@ -69,26 +82,34 @@ class CaptureEngine:
 
     # ---------- inputs ----------
 
-    def observe(self, now: float, stable_sn, raw_detected: bool, unreadable: bool = False):
-        """Record the outcome of one scan of the scan area."""
-        self.stable_sn = stable_sn
+    def observe(self, now: float, scene: Scene, raw_detected: bool, unreadable: bool = False):
+        """Record the tracker's scene after one scan of the scan area."""
+        self.scene = scene
         self.unreadable = unreadable
         self._observed_at = now
+        # count from the last real sighting, not from the tracker's memory of the
+        # boards: otherwise taking them away would take twice `lost_reset`
         if raw_detected:
             self.last_seen_time = now
         elif (
-            self.last_captured_sn is not None
+            self.last_captured_key is not None
             and self.last_seen_time is not None
             and now - self.last_seen_time >= self.lost_reset
         ):
-            self.last_captured_sn = None
+            self.last_captured_key = None
+
+        if scene.empty or scene.complete:
+            self._problem_since = None
+        elif self._problem_since is None:
+            self._problem_since = now
 
     def reset_observation(self):
         """Forget the last scan result. Call when the scan area changes or
         scanning was switched off, so an old reading cannot start a capture."""
-        self.stable_sn = None
+        self.scene = EMPTY_SCENE
         self.unreadable = False
         self._observed_at = None
+        self._problem_since = None
 
     def start(self):
         self.running = True
@@ -104,17 +125,17 @@ class CaptureEngine:
         if paused:
             self._cancel_countdown()
 
-    def begin_capture(self, sn: str, now: float):
-        """Record that a capture of `sn` was requested (auto or manual)."""
-        self.last_captured_sn = sn
+    def begin_capture(self, key, now: float):
+        """Record that a capture of scene `key` was requested (auto or manual)."""
+        self.last_captured_key = key
         self.last_seen_time = now
         self._saving = True
         self._cancel_countdown()
 
-    def report_saved(self, sn: str, attempt: int, now: float):
+    def report_saved(self, title: str, attempt: int, now: float):
         self._saving = False
         self._flash_ok = True
-        self._flash_text = f"{sn}  attempt {attempt}"
+        self._flash_text = f"{title}  attempt {attempt}"
         self._flash_until = now + FLASH_SECONDS
 
     def report_failed(self, message: str, now: float):
@@ -125,15 +146,18 @@ class CaptureEngine:
 
     # ---------- per-tick decision ----------
 
+    def _fresh_scene(self, now):
+        fresh = self._observed_at is not None and now - self._observed_at <= STALE_OBSERVATION_SECONDS
+        return (self.scene if fresh else EMPTY_SCENE), (self.unreadable and fresh)
+
     def tick(self, now: float, blocked: str | None = None) -> Tick:
         """Advance the machine. `blocked` is a reason capturing is impossible
         right now (camera offline...), or None."""
-        fresh = self._observed_at is not None and now - self._observed_at <= STALE_OBSERVATION_SECONDS
-        stable = self.stable_sn if fresh else None
-        unreadable = self.unreadable and fresh
+        scene, unreadable = self._fresh_scene(now)
+        ready = scene.key if scene.complete else None
 
         if not self.running:
-            return Tick(Status("stopped", sn=stable))
+            return Tick(Status("stopped", scene))
 
         if self.paused:
             self._cancel_countdown()
@@ -144,53 +168,72 @@ class CaptureEngine:
                 self._cancel_countdown()
                 return Tick(Status("blocked", detail=blocked))
             if self.last_seen_time is None or now - self.last_seen_time >= self.lost_reset:
-                # the barcode left before the shot: don't photograph an empty fixture
+                # the items left before the shot: don't photograph an empty fixture
                 self._cancel_countdown()
                 return Tick(Status("watching"))
+            if scene.empty:
+                # out of view for a moment (a hand over the label): keep the
+                # countdown, but never fire on an empty view
+                remaining = max(self.countdown_end - now, 0.0)
+                return Tick(Status("countdown", scene, remaining=remaining,
+                                   fraction=1 - remaining / max(self.capture_delay, 0.001)))
+            if ready is None:
+                self._cancel_countdown()
+                return self._incomplete(now, scene)
 
-            if stable and stable != self.current_sn and stable != self.last_captured_sn:
-                self._start_countdown(stable, now)
+            if ready != self.current_key and ready != self.last_captured_key:
+                self._start_countdown(ready, now)
 
             remaining = self.countdown_end - now
             if remaining <= 0:
-                sn = self.current_sn
-                self.begin_capture(sn, now)
-                return Tick(Status("saving", sn=sn), capture_sn=sn)
+                self.begin_capture(ready, now)
+                return Tick(Status("saving", scene), capture=scene)
 
-            return Tick(Status(
-                "countdown",
-                sn=self.current_sn,
-                remaining=remaining,
-                fraction=1 - remaining / max(self.capture_delay, 0.001),
-            ))
+            return Tick(Status("countdown", scene, remaining=remaining,
+                               fraction=1 - remaining / max(self.capture_delay, 0.001)))
 
         # WATCHING
-        if stable and not blocked and stable != self.last_captured_sn:
-            self._start_countdown(stable, now)
-            return Tick(Status("countdown", sn=stable, remaining=self.capture_delay, fraction=0.0))
+        if ready is not None and not blocked and ready != self.last_captured_key:
+            self._start_countdown(ready, now)
+            return Tick(Status("countdown", scene, remaining=self.capture_delay, fraction=0.0))
 
         if self._saving:
-            return Tick(Status("saving", sn=self.last_captured_sn))
+            return Tick(Status("saving", scene))
         if now < self._flash_until:
             kind = "saved" if self._flash_ok else "failed"
-            return Tick(Status(kind, sn=self.last_captured_sn if self._flash_ok else None,
-                               detail=self._flash_text))
+            return Tick(Status(kind, scene, detail=self._flash_text))
         if blocked:
             return Tick(Status("blocked", detail=blocked))
-        if stable:
-            return Tick(Status("already", sn=stable))
+        if ready is not None:
+            return Tick(Status("already", scene))
+        if not scene.empty:
+            return self._incomplete(now, scene)
         if unreadable:
             return Tick(Status("unreadable"))
         return Tick(Status("watching"))
 
+    def force_capture(self, now: float):
+        """'Capture anyway': the current scene even if incomplete, or None if nothing is in view."""
+        scene, _ = self._fresh_scene(now)
+        if scene.empty or self._saving:
+            return None
+        self.begin_capture(scene.key, now)
+        return scene
+
     # ---------- internals ----------
 
-    def _start_countdown(self, sn: str, now: float):
+    def _incomplete(self, now, scene):
+        waited = self._problem_since is not None and now - self._problem_since >= self.alert_delay
+        kind = "attention" if waited else "reading"
+        detail = scene.problems[0] if scene.problems else ""
+        return Tick(Status(kind, scene, detail=detail, problems=scene.problems))
+
+    def _start_countdown(self, key, now: float):
         self.state = COUNTDOWN
-        self.current_sn = sn
+        self.current_key = key
         self.countdown_end = now + self.capture_delay
         self._flash_until = 0.0
 
     def _cancel_countdown(self):
         self.state = WATCHING
-        self.current_sn = None
+        self.current_key = None

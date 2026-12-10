@@ -8,9 +8,15 @@ Edit mode lets the operator drag the box: drag on empty space to draw a new
 one, drag inside it to move, drag a handle to resize. All the geometry lives
 in roi.py in normalised image coordinates; this widget only maps the mouse
 between screen space and that.
+
+Outside edit mode the boards of the current scene are drawn with their
+number and SN (green read, amber typed, red not read). Clicking a board
+emits frameClicked with the point in frame pixels, and clicking the "panel
+code not read" chip emits panelClicked, so the window can ask the operator
+to type what the camera could not read.
 """
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QFontMetricsF, QImage, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QColor, QFontMetricsF, QImage, QPainter, QPainterPath, QPen, QPolygonF
 from PySide6.QtWidgets import QWidget
 
 import roi as roi_mod
@@ -30,9 +36,15 @@ CURSORS = {
 }
 
 
+BOARD_COLOURS = {"read": "ok", "manual": "warn", "none": "err", "conflict": "err"}
+BOARD_INK = {"ok": "#04210f", "warn": "#2a1c00", "err": "#ffffff", "accent": "#06121f"}
+
+
 class VideoView(QWidget):
     editChanged = Signal()        # the working box changed (a drag finished)
     editFinished = Signal(bool)   # Enter (True = keep) or Esc (False = discard)
+    frameClicked = Signal(float, float)   # a click on the picture, in frame pixels (not while editing)
+    panelClicked = Signal()               # the "panel code not read" chip was clicked
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -52,6 +64,11 @@ class VideoView(QWidget):
         self._work = None              # box being edited
         self._drag = None              # (mode, start_box, start_point)
         self._drag_moved = False
+
+        self._scene = None             # board_tracker.Scene drawn over the picture
+        self._panel_required = False
+        self._show_codes = True        # draw every decoded code (the window turns this off)
+        self._panel_chip = None        # screen rect of the clickable panel chip
 
     # ---------- feeding the view ----------
 
@@ -77,6 +94,15 @@ class VideoView(QWidget):
 
     def set_roi(self, box):
         self._roi = box
+        self.update()
+
+    def set_scene(self, scene, panel_required=False):
+        self._scene = scene
+        self._panel_required = panel_required
+        self.update()
+
+    def set_show_codes(self, show: bool):
+        self._show_codes = show
         self.update()
 
     # ---------- editing ----------
@@ -146,8 +172,33 @@ class VideoView(QWidget):
 
     # ---------- mouse / keyboard ----------
 
+    def _frame_point(self, pos):
+        """Widget position -> frame pixels, or None outside the picture."""
+        rect = self._image_rect()
+        if rect.isEmpty() or not rect.contains(pos):
+            return None
+        fw, fh = self._frame_size
+        return ((pos.x() - rect.left()) / rect.width() * fw, (pos.y() - rect.top()) / rect.height() * fh)
+
+    def _board_under(self, frame_point):
+        if self._scene is None or frame_point is None:
+            return None
+        for board in self._scene.boards:
+            if board.box is not None and board.box.contains(frame_point):
+                return board
+        return None
+
     def mousePressEvent(self, event):
-        if not self._editing or event.button() != Qt.LeftButton:
+        if not self._editing:
+            if event.button() == Qt.LeftButton and self._image is not None:
+                if self._panel_chip is not None and self._panel_chip.contains(event.position()):
+                    self.panelClicked.emit()
+                    return
+                point = self._frame_point(event.position())
+                if point is not None:
+                    self.frameClicked.emit(*point)
+            return
+        if event.button() != Qt.LeftButton:
             return
         point = self._to_norm(event.position())
         if point is None:
@@ -159,6 +210,12 @@ class VideoView(QWidget):
 
     def mouseMoveEvent(self, event):
         if not self._editing:
+            over_chip = self._panel_chip is not None and self._panel_chip.contains(event.position())
+            board = self._board_under(self._frame_point(event.position()))
+            if over_chip or board is not None:
+                self.setCursor(Qt.PointingHandCursor)
+            else:
+                self.unsetCursor()
             return
         point = self._to_norm(event.position())
         if point is None:
@@ -220,6 +277,9 @@ class VideoView(QWidget):
         box = self._work if self._editing else self._roi
         if box is not None:
             self._paint_scan_area(painter, rect, box)
+        self._panel_chip = None
+        if not self._editing and self._scene is not None:
+            self._paint_boards(painter, rect)
         self._paint_detections(painter, rect)
         self._paint_banner(painter, rect)
 
@@ -277,11 +337,63 @@ class VideoView(QWidget):
                     continue
                 painter.drawRoundedRect(QRectF(x - HANDLE_PX / 2, y - HANDLE_PX / 2, HANDLE_PX, HANDLE_PX), 3, 3)
 
+    def _to_screen(self, x, y, rect):
+        fw, fh = self._frame_size
+        return QPointF(rect.left() + x / fw * rect.width(), rect.top() + y / fh * rect.height())
+
+    def _paint_boards(self, painter, rect):
+        fw, fh = self._frame_size
+        if fw <= 0 or fh <= 0:
+            return
+        for board in self._scene.boards:
+            colour = BOARD_COLOURS.get(board.source, "err")
+            if board.box is not None:
+                points = [self._to_screen(x, y, rect) for x, y in board.box.corners]
+                if board.source in ("none", "conflict"):
+                    fill = QPainterPath()
+                    fill.addPolygon(QPolygonF(points))
+                    painter.fillPath(fill, qcolor("err", 55))
+                painter.setBrush(Qt.NoBrush)
+                painter.setPen(QPen(qcolor(colour), 3))
+                painter.drawPolygon(QPolygonF(points))
+                top = min(p.y() for p in points)
+                centre_x = sum(p.x() for p in points) / 4
+                badge = QPointF(centre_x, top + 22)
+            else:
+                centre = self._to_screen(*board.center, rect)
+                painter.setBrush(Qt.NoBrush)
+                painter.setPen(QPen(qcolor(colour), 3))
+                painter.drawEllipse(centre, 16, 16)
+                badge = QPointF(centre.x(), centre.y() - 36)
+            radius = 14
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(qcolor(colour))
+            painter.drawEllipse(badge, radius, radius)
+            painter.setPen(QColor(BOARD_INK[colour]))
+            painter.setFont(sans(11, 800))
+            painter.drawText(QRectF(badge.x() - radius, badge.y() - radius, 2 * radius, 2 * radius),
+                             Qt.AlignCenter, str(board.number))
+            if board.sn:
+                text = board.sn
+            elif board.source == "conflict":
+                text = "TWO SNs - click"
+            else:
+                text = "NOT READ - click"
+            self._chip(painter, text, badge.x(), badge.y() + radius + 4, colour, BOARD_INK[colour],
+                       center=True, bounds=rect, font=mono(9, 700))
+
+        if self._scene.panel:
+            self._chip(painter, f"PANEL  {self._scene.panel}", rect.left() + 10, rect.top() + 10,
+                       "accent", BOARD_INK["accent"], bounds=rect, font=mono(11, 700))
+        elif self._panel_required and not self._scene.empty:
+            self._panel_chip = self._chip(painter, "PANEL CODE NOT READ - click to enter", rect.left() + 10,
+                                          rect.top() + 10, "err", "#ffffff", bounds=rect, font=sans(10, 800))
+
     def _paint_detections(self, painter, rect):
         fw, fh = self._frame_size
         if fw <= 0 or fh <= 0:
             return
-        for det in self._detections:
+        for det in (self._detections if self._show_codes else ()):
             screen = self._frame_to_screen(det.rect, rect)
             painter.setBrush(Qt.NoBrush)
             painter.setPen(QPen(qcolor("ok"), 3))
@@ -304,8 +416,8 @@ class VideoView(QWidget):
                        "      Enter = done    Esc = cancel",
                        rect.center().x(), rect.top() + 14, "panel_hi", C["text"], center=True, bounds=rect,
                        border=True)
-        elif self._roi is None:
-            self._chip(painter, "No scan area set  -  press  ✎ Edit area  and drag a box around the barcode",
+        elif self._roi is None and (self._scene is None or self._scene.empty):
+            self._chip(painter, "No scan area set  -  press  ✎ Edit area  and drag a box around the boards",
                        rect.center().x(), rect.bottom() - 14, "panel_hi", C["text"], center=True,
                        above=True, bounds=rect, border=True)
 
@@ -330,3 +442,4 @@ class VideoView(QWidget):
         painter.drawRoundedRect(body, 6, 6)
         painter.setPen(QColor(ink))
         painter.drawText(body, Qt.AlignCenter, text)
+        return body

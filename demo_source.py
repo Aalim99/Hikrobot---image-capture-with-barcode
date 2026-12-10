@@ -68,8 +68,28 @@ def _label_image(serial, frame_width):
                         cv2.COLOR_GRAY2BGR)
 
 
+BOARDS_PER_BATCH = 6
+SCENES = ("single", "panel", "cut")
+
+
+def batch_serials(batch: int):
+    """The SNs of demo batch N (8 digits, like the real labels)."""
+    return [str(12349500 + batch * 10 + i) for i in range(BOARDS_PER_BATCH)]
+
+
+def batch_panel_code(batch: int) -> str:
+    return f"1234T56T7654321-{626 + batch:06d}"
+
+
 class DemoCamera:
-    def __init__(self, width: int = 2736, height: int = 1824):
+    """scene: "single" (one item at a time), "panel" (boards joined in a panel
+    with a panel code) or "cut" (boards cut and scattered; every second batch
+    has one damaged label, to try the click-to-enter flow)."""
+
+    def __init__(self, width: int = 2736, height: int = 1824, scene: str = "single"):
+        if scene not in SCENES:
+            raise ValueError(f"unknown demo scene {scene!r} (use one of {SCENES})")
+        self.scene_kind = scene
         self.width = width
         self.height = height
         self.actual_width = width
@@ -82,7 +102,8 @@ class DemoCamera:
         self.pixel_format = BGR
 
         self._scenes = {}
-        for index, (serial, (cx, cy)) in enumerate(DEMO_ITEMS.items()):
+        self._batches = {}
+        for index, (serial, (cx, cy)) in enumerate(DEMO_ITEMS.items() if scene == "single" else ()):
             scene = _render_item(width, height, seed=index * 17)
             label = _label_image(serial, width)
             if label is not None:
@@ -104,10 +125,33 @@ class DemoCamera:
             return None
         return list(DEMO_ITEMS)[int(elapsed // CYCLE) % len(DEMO_ITEMS)]
 
+    def _current_batch(self):
+        elapsed = time.time() - self._start
+        if elapsed % CYCLE > ITEM_VISIBLE_SECONDS:
+            return None
+        return int(elapsed // CYCLE)
+
+    def _batch_image(self, batch):
+        if batch not in self._batches:
+            from synthetic_boards import cut_scene, panel_scene
+
+            sns = batch_serials(batch)
+            if self.scene_kind == "panel":
+                image, _ = panel_scene(sns, batch_panel_code(batch), size=(self.width, self.height))
+            else:
+                damaged = (sns[2],) if batch % 2 else ()
+                image, _ = cut_scene(sns, size=(self.width, self.height), unreadable=damaged, seed=batch + 1)
+            self._batches = {batch: image}       # keep only the current one
+        return self._batches[batch]
+
     def latest(self):
         now = time.time()
-        serial = self._current_serial()
-        data = self._empty if serial is None else self._scenes[serial]
+        if self.scene_kind == "single":
+            serial = self._current_serial()
+            data = self._empty if serial is None else self._scenes[serial]
+        else:
+            batch = self._current_batch()
+            data = self._empty if batch is None else self._batch_image(batch)
         return Frame(data, BGR, frame_id=int(now * DEMO_FPS), timestamp=now)
 
     @property

@@ -173,6 +173,23 @@ class SettingsDialog(QDialog):
         self.stable_reads = _spin(1, 10, int(settings["barcode_stable_reads"]))
         form.addRow("Identical reads required", self.stable_reads)
 
+        # ---- alerts ----
+        alerts, form, alerts_box = _section("Operator alerts")
+        self.alerts_enabled = QCheckBox("Red banner when boards need the operator")
+        self.alerts_enabled.setChecked(bool(settings.get("alerts_enabled", True)))
+        form.addRow("Alert", self.alerts_enabled)
+        self.alert_sound = QCheckBox("Beep while the alert is showing")
+        self.alert_sound.setChecked(bool(settings.get("alert_sound", True)))
+        form.addRow("Sound", self.alert_sound)
+        self.alert_delay = _spin(0, 30, float(settings.get("alert_delay_seconds", 2.0)), decimals=1, step=0.5, suffix=" s")
+        form.addRow("Alert after", self.alert_delay)
+        self.show_all = QCheckBox("Show every barcode, not just the SNs")
+        self.show_all.setChecked(bool(settings.get("show_all_barcodes", False)))
+        form.addRow("Setup aid", self.show_all)
+        self.alerts_enabled.toggled.connect(lambda on: (self.alert_sound.setEnabled(on), self.alert_delay.setEnabled(on)))
+        self.alert_sound.setEnabled(self.alerts_enabled.isChecked())
+        self.alert_delay.setEnabled(self.alerts_enabled.isChecked())
+
         # two columns: Saving + Auto-capture on the left, Camera on the right
         columns = QHBoxLayout()
         columns.setSpacing(14)
@@ -180,6 +197,7 @@ class SettingsDialog(QDialog):
         left.setSpacing(14)
         left.addWidget(saving)
         left.addWidget(auto)
+        left.addWidget(alerts)
         left.addStretch()
         right.addWidget(camera)
         right.addStretch()
@@ -281,6 +299,10 @@ class SettingsDialog(QDialog):
             "capture_delay_seconds": float(self.delay.value()),
             "barcode_lost_reset_seconds": float(self.lost_reset.value()),
             "barcode_stable_reads": int(self.stable_reads.value()),
+            "alerts_enabled": self.alerts_enabled.isChecked(),
+            "alert_sound": self.alert_sound.isChecked(),
+            "alert_delay_seconds": float(self.alert_delay.value()),
+            "show_all_barcodes": self.show_all.isChecked(),
         }
         if not self._demo:
             values.update({

@@ -27,6 +27,10 @@ class Detection:
     text: str
     rect: tuple  # (left, top, width, height) in frame pixels
     symbology: str
+    # ((x, y) * 4) top-left, top-right, bottom-right, bottom-left in reading
+    # order, so top-left -> top-right is the code's own direction. For a
+    # linear code this is a thin quad along the bars' reading line.
+    corners: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -93,7 +97,8 @@ def _make_zxing(zxingcpp):
                 (pos.bottom_right.x, pos.bottom_right.y),
                 (pos.bottom_left.x, pos.bottom_left.y),
             ]
-            detections.append(Detection(text, _rect_from_points(corners), _format_name(result.format)))
+            detections.append(Detection(text, _rect_from_points(corners), _format_name(result.format),
+                                        tuple((float(x), float(y)) for x, y in corners)))
         return detections
 
     return decode
@@ -111,7 +116,9 @@ def _make_pyzbar(zbar_decode):
             if not text:
                 continue
             r = obj.rect
-            detections.append(Detection(text, (r.left, r.top, r.width, r.height), obj.type))
+            corners = tuple((float(p.x), float(p.y)) for p in getattr(obj, "polygon", ())[:4])
+            detections.append(Detection(text, (r.left, r.top, r.width, r.height), obj.type,
+                                        corners if len(corners) == 4 else ()))
         return detections
 
     return decode
@@ -133,7 +140,8 @@ def _make_opencv():
             for text, quad in zip(texts, points):
                 text = (text or "").strip()
                 if text:
-                    detections.append(Detection(text, _rect_from_points(quad), "QRCODE"))
+                    detections.append(Detection(text, _rect_from_points(quad), "QRCODE",
+                                                tuple((float(x), float(y)) for x, y in quad)))
 
         if linear_detector is not None:
             try:
@@ -144,7 +152,8 @@ def _make_opencv():
                 for text, kind, quad in zip(texts, types, corners):
                     text = (text or "").strip()
                     if text:
-                        detections.append(Detection(text, _rect_from_points(quad), kind or "LINEAR"))
+                        detections.append(Detection(text, _rect_from_points(quad), kind or "LINEAR",
+                                                    tuple((float(x), float(y)) for x, y in quad)))
 
         return detections
 
@@ -212,7 +221,8 @@ def scan_frame(frame, roi_pixels=None, check_unreadable=True) -> ScanResult:
         return ScanResult([], None)
 
     detections = [
-        Detection(d.text, _shift(d.rect, left, top), d.symbology)
+        Detection(d.text, _shift(d.rect, left, top), d.symbology,
+                  tuple((x + left, y + top) for x, y in d.corners))
         for d in decode_detections(image)
     ]
     unreadable = None
