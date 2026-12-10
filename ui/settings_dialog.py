@@ -95,7 +95,7 @@ class SettingsDialog(QDialog):
         self.jpeg_quality = _spin(1, 100, int(settings["jpeg_quality"]))
         form.addRow("JPEG quality", self.jpeg_quality)
         saving_box.addWidget(_note("PNG keeps every pixel exactly, but the files are several times larger "
-                                   "than JPEG and a 20 MP picture can take a few seconds to write."))
+                                   "than JPEG and a 20-26 MP picture can take a few seconds to write."))
         self.image_format.currentIndexChanged.connect(self._format_changed)
         self._format_changed()
 
@@ -145,8 +145,8 @@ class SettingsDialog(QDialog):
 
         self.fps = _spin(1, 60, float(settings["acquisition_fps"]), decimals=1, step=1, suffix=" fps")
         form.addRow("Frame rate cap", self.fps)
-        camera_box.addWidget(_note("A full 20 MP frame is ~20 MB, so ~10 fps is plenty for reading "
-                                   "barcodes and keeps the USB 3.0 link comfortable."))
+        camera_box.addWidget(_note("A full frame from a 20-26 MP camera is 20-26 MB, so ~10 fps is plenty for "
+                                   "reading barcodes and keeps the USB 3.0 link comfortable."))
         camera_box.addWidget(_note("'Camera default' puts back whatever the camera had when it connected. "
                                    "Settings a camera does not support are skipped; a warning then appears "
                                    "next to the camera name."))

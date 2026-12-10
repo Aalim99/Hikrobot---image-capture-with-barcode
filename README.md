@@ -1,26 +1,36 @@
-# Barcode Image Capture (Hikrobot MV-CS200-10UC)
+# Barcode Image Capture (Hikrobot USB3 cameras)
 
-Reads a barcode/QR code from the live view of a Hikrobot **MV-CS200-10UC**
-(20 MP, 5472 x 3648, USB3 Vision), then saves a full-resolution photo into a
-folder named after that barcode. You tell the app *where* the barcode is by
-dragging a box on the live picture, and from then on it runs by itself.
+Photographs boards with a Hikrobot USB3 Vision camera (tested with the
+**MV-CH250-90VC**, 5120 x 5120, ~26 MP) and saves every board under its own
+serial number. A whole panel or a batch of cut boards is handled at once:
+
+- the app finds **every board** in view and keeps **one SN per board** (the code that
+  matches the product's rule; part numbers and other codes on the label are ignored),
+- numbers the boards **1, 2, 3…** row by row from the top left,
+- with **panel mode ON**, uses the panel's own 2D code as the folder title, with a
+  numbered subfolder per board,
+- with **panel mode OFF** (boards already cut), finds each board's **outline**
+  automatically and saves a **crop of every board** in its own folder,
+- marks a board whose label cannot be read in red; the operator **clicks it to type
+  or scan** the SN, and a red banner + beep makes sure it is not missed.
 
 > **Ringkas (BM):** `pip install -r requirements.txt` -> pasang MVS Hikrobot ->
 > `python list_cameras.py --grab` (semak kamera) -> `python main.py`.
-> Tekan **Edit area**, seret kotak di sekeliling barcode, tekan **Done**, kemudian
-> **START**. Gambar disimpan dalam `folder-output/<barcode>/<barcode>_attempt_1.jpg`
-> (atau `.png` kalau kau pilih PNG dalam Settings).
-> Cuba tanpa kamera: `python main.py --demo`.
+> Pilih **produk** di atas (Profiles… untuk peraturan SN dan panel ON/OFF), letak board,
+> tekan **START**. Setiap board dibaca, dinombor 1, 2, 3… dari atas kiri, dan disimpan:
+> panel ON -> `folder-output/<kod panel>/01_<SN>/…`; panel OFF -> `folder-output/<SN>/`
+> (crop setiap board) + `BATCH_<SN board 1>/`. Board yang tak dapat dibaca jadi merah:
+> klik dan taip/scan SN. Cuba tanpa kamera: `python main.py --demo panel` atau `--demo cut`.
 
 ## What it looks like
 
-Drag a box around the barcode (**Edit area**), press **Done**, and it captures by itself:
+![Panel mode: six boards read, numbered, panel code as title](docs/panel.png)
 
-![Editing the scan area](docs/edit-scan-area.png)
+![Cut boards: outlines found, board 3 not read, red alert](docs/cut-boards.png)
 
-![A barcode read inside the scan area and saved](docs/captured.png)
+<details><summary>Product profiles and settings</summary>
 
-<details><summary>Settings</summary>
+![Product profiles](docs/profiles.png)
 
 ![Settings](docs/settings.png)
 
@@ -33,8 +43,8 @@ Drag a box around the barcode (**Edit area**), press **Done**, and it captures b
   through MVS's SDK because the camera is USB3 Vision, not a webcam, so OpenCV
   cannot open it. The SDK is Hikrobot's proprietary software and is **not** included
   in this repository.
-- The camera on a **USB 3.0 port** (blue connector) with a good USB 3 cable
-- A barcode or QR label visible to the camera
+- The camera on **USB 3.0 ports** with good USB 3 cables (the MV-CH250-90VC uses two;
+  it shows up as `#Master`)
 
 ## Setup
 
@@ -63,11 +73,63 @@ copy the `MvImport` folder next to `main.py` (it is git-ignored on purpose).
 ### Try it without the camera
 
 ```
-python main.py --demo
+python main.py --demo panel     six boards joined in a panel, with a panel code
+python main.py --demo cut       six cut boards on a white table; every second batch has a damaged label
+python main.py --demo single    one item at a time
 ```
 
-Demo mode runs the whole workflow against a synthetic camera. Items with barcodes in
-*different places* move in and out of view, so you can practise drawing the scan area.
+Demo mode uses synthetic boards and its own `profiles_demo.json`, so it never touches
+your real product profiles.
+
+## Product profiles (the rules)
+
+Every product gets a profile, chosen in the **PRODUCT** box at the top. **Profiles…**
+edits them:
+
+| Field | Meaning |
+|---|---|
+| Board SN is a | **1D barcode** or **2D code** (QR/DataMatrix). One product never mixes them |
+| SN pattern | A regular expression the SN must match, e.g. `^\d{8}$` (exactly 8 digits). Presets are in the list; type a code from a label in **Test** to check it |
+| Panel | **Panel code required**: the panel's 2D code must be read and becomes the folder title. Turn it off for boards that are already cut |
+| Panel pattern | Optional rule for the panel code. Empty = any 2D code that is not on a board |
+| Boards in view | How many boards to expect (0 = however many are there). A different count raises the alert |
+| Background difference | For cut boards: how different a board must look from the table. Raise it if shadows become "boards", lower it if a board is missed |
+
+A label usually has several codes. On a typical memory-module label, for example, there are the SN
+(`12349524`), the UPN, the customer part number and `7654321`. With 1D + `^\d{8}$`, only
+the SN qualifies. Turn on **Settings → Show every barcode** to see all codes on screen
+while you work out a rule.
+
+The scan area (the box you drag with **Edit area**) is stored per profile too.
+Profiles live in `profiles.json` next to the app (not tracked by git).
+
+*Planned: importing a list of expected serial numbers per profile.*
+
+## How boards are found and numbered
+
+**Cut boards (panel mode OFF).** Each board's outline is found from the background:
+the background colour is measured at the edge of the picture, everything clearly
+different is a board, and boards that touch are split at their SN codes. No teach
+step, and it works on another plain background colour too. A board-sized shape with
+no readable code is still a board, shown as **NOT READ**. Tested on boards cut out of
+a real panel photo and scattered at random angles: every board found, overlap with the
+true outline 99.5%.
+
+**Joined panels (panel mode ON).** Joined boards have no background between them, so
+their outlines cannot be told apart reliably. Instead the app **learns** each product:
+every time it captures that product's boards cut (panel OFF), it measures where a board
+sits relative to its SN label and stores it in the profile ("Board size learned from N
+boards" in Profiles…). From then on panel boards are placed from their labels alone,
+get their own crop, and a board-sized gap in a row is reported as an unread board.
+Before the product has been learned, panel boards are still read, numbered and named,
+but get no crop (their subfolder stays empty and the log says why).
+
+**Numbering.** Rows from the top, left to right within a row: the board nearest the top
+left is 1.
+
+**Across scans.** One scan rarely reads every label. Reads add up per board (an SN
+counts once it has been read *Identical reads required* times), so a board read in one
+scan and missed in the next is not lost.
 
 ## Using the app
 
@@ -77,120 +139,106 @@ python main.py          (or double-click run.bat)
 
 | Control | What it does |
 |---|---|
-| **START / STOP** (F2) | Arms / disarms auto-capture. While stopped nothing is saved and a running countdown is cancelled, but the live view and barcode boxes keep working. The app starts armed. |
-| **Edit area** (F3) | Draw or adjust the scan area (below). |
-| **Capture now** | Saves a photo under a barcode you type in the *Manual barcode* box (for damaged labels). Disabled while stopped. |
-| **Reconnect** (F5) | Re-opens the camera, e.g. after re-plugging the USB cable. |
-| **Settings** | Output folder, camera, exposure/gain, timing. |
-| **Open captures folder** | Opens the output folder in Explorer. |
-
-### The scan area (the box you drag)
-
-The app only looks for barcodes **inside the box**. That makes reading faster and
-more reliable on a 20 MP picture, and it ignores other labels in view.
-
-1. Press **Edit area**. The picture outside the box is dimmed and a hint appears.
-2. **Drag on empty space** to draw a new box. **Drag inside the box** to move it.
-   **Drag a handle** (the white squares on the corners and edges) to resize it.
-3. **Done** (or Enter) keeps it, **Cancel** (or Esc) discards your changes,
-   **Clear box** removes it (the whole picture is scanned, which is slower).
-
-The box is saved in `settings.json` as fractions of the picture, so it is still in
-the right place after a restart or a resolution change. While you edit, auto-capture
-is paused.
+| **PRODUCT** / **Profiles…** | Pick or edit the product profile (rules above) |
+| **START / STOP** (F2) | Arms / disarms auto-capture. While stopped nothing is saved, but reading continues on screen |
+| **Edit area** (F3) | Draw or adjust the scan area: drag on empty space to draw, drag inside to move, drag a handle to resize; Enter = done, Esc = cancel, **Clear box** = scan the whole picture |
+| Click a board | Type or scan its SN (a handheld scanner works like a keyboard). Typed SNs are shown amber and marked `manual` in the files |
+| **Enter panel code** / red panel chip | Type or scan the panel code when it cannot be read |
+| **Capture anyway** | Save what is in view now, even with unread boards (saved as `NOT_READ`) |
+| **Single board, typed** + **Capture now** | For one board whose label cannot be read at all |
+| **Reconnect** (F5) | Re-opens the camera, e.g. after re-plugging a cable |
+| **Settings** | Output folder, camera, timing, alerts |
 
 ### What happens automatically
 
-1. The camera streams continuously; the app reads the barcode inside the scan area.
-2. When the same value has been read several times in a row (*Identical reads
-   required*, a guard against misreads), a countdown starts (*Delay after barcode is
-   read*) so you can finish positioning the item.
-3. When the countdown ends, one full-resolution frame is saved:
+1. Every board in view is read and numbered; the list on the right shows each board's
+   SN (red = not read yet).
+2. When **every board has an SN** (and the panel code is there in panel mode, and the
+   count is right if the profile sets one), a countdown starts so you can finish
+   positioning; then one full-resolution picture is taken and saved (below).
+3. If a board stays unread for *Alert after* seconds, the **red banner** appears and the
+   app beeps every few seconds until you fix it (click the board, or **Capture anyway**).
+4. The same boards are not captured again while they sit there. Take them away for
+   *Barcode gone before re-capture* seconds and they can be captured again, as
+   `_attempt_2` (nothing is overwritten). If they were captured before, the status says
+   so before the shot.
 
-   ```
-   {output folder}/{barcode}/{barcode}_attempt_1.jpg      (.png if you chose PNG)
-   {output folder}/{barcode}/log.txt
-   ```
+### Saved files
 
-4. If the barcode leaves view for longer than *Barcode gone before re-capture*
-   **during the countdown**, the capture is cancelled (it will not photograph an empty
-   fixture). A brief flicker, such as a hand passing over the label, is tolerated.
-5. If the same barcode is scanned again later (after it has left view), nothing is
-   overwritten: it is saved as `_attempt_2`, `_attempt_3`, and so on. While the item just
-   sits there after being captured it does **not** keep re-triggering.
+**Panel mode ON**
 
-`log.txt` gets one block per attempt: barcode, time, image size, camera model and
-serial, pixel format, the exposure and gain actually in use, the scan area, and whether
-the capture was automatic or manual, and the white balance mode and gamma. Characters Windows does not allow in folder names
-(`\ / : * ? " < > |`) are replaced with `_` in the folder name; `log.txt` keeps the
-original barcode text.
+```
+{output}/1234T56T7654321-000626/                      the panel code
+    1234T56T7654321-000626_attempt_1_full.jpg         the whole picture
+    1234T56T7654321-000626_attempt_1_labeled.jpg      numbers + SNs + outlines drawn on it
+    1234T56T7654321-000626_attempt_1_boards.txt       No / SN / read|manual|none / crop file
+    log.txt
+    01_12349524/12349524_attempt_1.jpg                crop of board 1 (once the product is learned)
+    02_12349523/...
+```
+
+**Panel mode OFF (cut boards)**
+
+```
+{output}/12349524/12349524_attempt_1.jpg   + log.txt     crop of that board
+{output}/12349523/...
+{output}/BATCH_12349524/                                  named after board 1
+    BATCH_12349524_attempt_1_full.jpg / _labeled.jpg / _boards.txt
+```
+
+`boards.txt` is tab-separated, so it opens straight in Excel. Characters Windows does
+not allow in folder names (`\ / : * ? " < > |`) become `_`; the files keep the original
+text.
 
 ## Settings
 
 | Setting | Meaning |
 |---|---|
-| Output folder | Where the barcode folders are created |
-| Image format | JPEG (default) or PNG (lossless). See *Image quality* below for size and speed |
+| Output folder | Where the folders are created |
+| Image format | JPEG (default) or PNG (lossless). See *Image quality* |
 | JPEG quality | 1-100. Only used for JPEG |
 | Device | Which camera, by serial number. "Automatic" uses the first one found |
-| Exposure / Gain | Auto, or fixed values. For repeatable pictures under steady lighting, a fixed exposure is better than auto. Changes apply live |
-| White balance | *Camera default* leaves it as the camera has it. *Auto* / *Off* are sent to the camera. **Balance now** measures it once from what the camera sees (point it at a white or grey sheet first) |
-| Gamma | Tick *Set* to send a gamma value (0.1-4.0) to the camera. Unticked, gamma is left alone |
-| Frame rate cap | Default 10 fps. A full frame is ~20 MB, so the USB 3.0 link is already busy near the camera's ~19 fps maximum, and barcodes do not need more |
+| Exposure / Gain | Auto, or fixed values. For repeatable pictures under steady lighting, fixed is better than auto. Changes apply live |
+| White balance | *Camera default* leaves it as the camera has it. *Auto* / *Off* are sent to the camera. **Balance now** measures it once (point the camera at a white or grey sheet first) |
+| Gamma | Tick *Set* to send a gamma value (0.1-4.0) to the camera |
+| Frame rate cap | Default 10 fps; barcodes do not need more and it keeps the USB link comfortable |
 | Delay after barcode is read | Countdown before the shot |
-| Barcode gone before re-capture | How long the barcode must be out of view before it can be captured again, and how long it may vanish mid-countdown before the capture is cancelled |
-| Identical reads required | Consecutive identical reads needed before a barcode is accepted |
+| Barcode gone before re-capture | How long the boards must be out of view before they can be captured again |
+| Identical reads required | How many times an SN must be read on a board before it counts |
+| Alert / Sound / Alert after | The red banner, its beep, and how long a problem must last before it shows |
+| Show every barcode | Draws every code, not just the SNs: a setup aid for writing profile rules |
 
-Everything is stored in `settings.json` next to `main.py` (created on first run, not
-tracked by git).
-
-Going back to *Camera default* for white balance or gamma puts back the value the camera
-had when the app connected to it (only for settings this app changed). If a camera does
-not support a setting, it is skipped and an amber **"N camera settings not applied"**
-label appears next to the camera name; hover it for the list. Run
-`python list_cameras.py --features` to see what your camera does support.
+Settings are stored in `settings.json` next to `main.py` (created on first run, not
+tracked by git). If the camera refuses a setting, an amber **"N camera settings not
+applied"** label appears next to the camera name; `python list_cameras.py --features`
+shows what it supports.
 
 ## Camera notes
 
-- The camera has a **rolling shutter** sensor, so keep the item still while it is being
-  photographed; that is what the countdown is for. Fast-moving items would be skewed.
-- The app asks the camera for raw **8-bit Bayer** and converts it itself. That is the
-  lightest format over USB (20 MB per frame instead of 60 MB for RGB). Only the scan
-  area is converted for barcode reading and only the saved frame is converted at full
-  size, so the window stays responsive.
-- Use manual or fixed focus where you can; autofocus hunting between shots gives
-  inconsistent sharpness.
+- The MV-CH250-90VC has a **global shutter**, so a still board is captured sharply; the
+  countdown is only there to let you finish positioning.
+- The app asks the camera for raw **8-bit Bayer** and converts it itself, which is the
+  lightest format over USB. Only the scan area is converted for reading and only the
+  saved picture at full size, so the window stays responsive. Measured on a 26 MP frame
+  in the sandbox: reading the whole picture ~0.5 s, a scan area around a panel ~0.08 s.
+- Use manual or fixed focus; autofocus hunting between shots gives inconsistent sharpness.
 
 ## Image quality
 
 What makes a picture clear is mostly physical: **lens focus and aperture, lighting,
-a short exposure, and distance**. Software cannot add detail that was never captured, so
-fix those first. What the app itself does to the saved picture:
+a short exposure, and distance**. Software cannot add detail that was never captured.
+What the app does to the saved picture:
 
-- It converts the camera's raw Bayer data to colour with OpenCV's **edge-aware**
-  method. On my synthetic fine-detail test that cut the average colour error by about
-  7% compared with the plain method: a real but small gain, not a dramatic one.
-- It does **not** sharpen, denoise or "AI-enhance" the picture, on purpose: those can
-  invent detail that is not there, which is the wrong thing for an inspection photo.
+- It converts the raw Bayer data to colour with OpenCV's **edge-aware** method (about 7%
+  lower colour error than the plain method on a synthetic test: small but real).
+- It does **not** sharpen, denoise or "AI-enhance", on purpose: those can invent detail.
 
-**White balance and gamma.** The camera sends raw data, so colours come from the
-conversion plus whatever the camera applies itself. I could not confirm from public
-documentation whether the MV-CS200-10UC applies white balance to raw Bayer data before
-sending it. So the app leaves it alone by default. If colours look off (greenish, pale),
-compare with the same scene in MVS, then try *White balance: Auto* or **Balance now**
-on a white sheet. Do not correct the same thing in both places.
+**White balance and gamma.** The app leaves them alone by default. If colours look off,
+compare with the same scene in MVS, then try *White balance: Auto* or **Balance now**.
 
-**PNG vs JPEG.** PNG keeps every pixel exactly; JPEG quality 95 is visually very close
-but is lossy. Measured on this sandbox with test pictures (yours will differ):
-
-| | time to write one 20 MP picture | file size |
-|---|---|---|
-| JPEG, quality 95 | 0.06-0.17 s | 2-22 MB |
-| PNG | 1.4-3.2 s | 15-56 MB |
-
-So PNG makes the status stay on SAVING for a couple of seconds after each capture, and
-fills the disk several times faster. Use it if you need exact pixels (for example, to
-train or measure on the images); otherwise JPEG is the sensible default.
+**PNG vs JPEG.** PNG keeps every pixel exactly but files are several times larger and a
+26 MP picture can take a few seconds to write. Use it if you need exact pixels (for
+example, to train or measure on the images); otherwise JPEG is the sensible default.
 
 ## Barcode formats and size
 
@@ -198,15 +246,26 @@ Decoding uses `zxing-cpp` (QR, DataMatrix, Code128, Code39, Aztec, PDF417, EAN/U
 and more). If it is not installed the app falls back to pyzbar, then to OpenCV (QR
 codes only); the active decoder is shown above the live view.
 
-A linear (1D) barcode needs roughly **2 pixels per narrow bar** to decode, so it fails
-if it is too small in the picture, and *silently*, which looks the same as "no barcode
-there". When the app sees a barcode it cannot read, it says so: the status becomes
-**BARCODE UNREADABLE** and an amber dashed box marks it. The barcode's own pixel width
-is what matters. This camera gives about 2.85x the pixels across a label that a 1080p
-camera does, but if it is still too small, move the camera closer or use a longer
-lens. A QR code or DataMatrix is far more forgiving than Code128 at small sizes.
+A linear (1D) barcode needs roughly **2 pixels per narrow bar** to decode. When the app
+sees a barcode it cannot read, it says so (**BARCODE UNREADABLE**, amber dashed box). If
+labels are too small in the picture, move the camera closer or use a longer lens. A
+small panel DataMatrix needs the same: in a 2000-pixel phone photo of the panel it could
+not be read, in the 26 MP camera picture it was.
 
 ## Troubleshooting
+
+**A board is never found (cut boards)**: make sure it lies on the plain background
+inside the picture; lower *Background difference* in the profile. **Shadows or dirt
+become boards**: raise it.
+
+**Panel boards get no crop**: the product has not been learned yet. Capture that
+product's boards cut once with panel mode OFF; see "Board size learned" in Profiles….
+
+**The wrong code is taken as the SN**: tighten the profile's SN pattern, and check the
+code type (1D/2D). Use *Show every barcode* to see what each code contains.
+
+**"Expected 6 boards, found 5"**: one board is not in view or not found; check the scan
+area covers all boards, or set *Boards in view* to 0.
 
 **"Hikrobot MVS SDK not found"**: install MVS, make sure the development samples are
 included (the folder `...\MVS\Development\Samples\Python\MvImport` must exist), or point
@@ -216,27 +275,18 @@ included (the folder `...\MVS\Development\Samples\Python\MvImport` must exist), 
 Python is 32-bit (use 64-bit Python), or MVS was installed after Python started: open a
 new terminal.
 
-**"No Hikrobot USB camera found"**: check the cable, use a blue USB 3.0 port, try
-another port. Windows Device Manager should list the camera under the USB3 Vision
-devices.
+**"No Hikrobot USB camera found"**: check the cables and USB 3.0 ports. Windows Device
+Manager should list the camera under the USB3 Vision devices.
 
-**"Could not open the camera (0x80000203)"**: another program has it. Close MVS or
-any other camera software, then unplug and re-plug the cable and press F5.
+**"Could not open the camera (0x80000203)"**: another program has it. Close MVS or any
+other camera software, re-plug, press F5.
 
 **Camera opens but there is no picture / "stopped responding"**: usually a weak USB
-link. Use a short, good USB 3 cable straight into the PC (not through a hub) and lower
-the frame rate cap in Settings.
+link. Use short, good USB 3 cables straight into the PC (not through a hub) and lower the
+frame rate cap.
 
-**The barcode is never detected**: draw the scan area right around the label, check
-that the green box appears over it, and improve lighting/focus (see *Barcode formats
-and size*).
-
-**The picture is very dark or very bright**: switch exposure/gain between Auto and
-manual in Settings.
-
-**"N camera settings not applied"**: the camera refused something (often a gamma or
-white balance feature it does not have). Hover the label for which one, and run
-`python list_cameras.py --grab --features` to see everything this camera supports.
+**"N camera settings not applied"**: hover the label for which one, and run
+`python list_cameras.py --grab --features`.
 
 ## Tests
 
@@ -245,8 +295,9 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
-The suite needs no hardware and no display. The Hikrobot layer is tested against
-`tests/fake_mvimport/`, a stand-in that copies the real wrapper's API shape, so the
-discovery, setup, grabbing and failure-handling code all run. **It cannot prove the real
-SDK and camera behave identically**, so on the machine with the camera, run
-`python list_cameras.py --grab --features` once to confirm the real hardware path.
+The suite (301 tests) needs no hardware and no display. Board finding, numbering, rules,
+tracking, the capture logic and saving run on synthetic boards drawn by
+`synthetic_boards.py`; the window is driven end to end with a stage camera. The Hikrobot
+layer is tested against `tests/fake_mvimport/`, a stand-in that copies the real
+wrapper's API shape. **None of this proves the real camera behaves identically**, so on
+the machine with the camera, run `python list_cameras.py --grab --features` once.

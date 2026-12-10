@@ -104,6 +104,10 @@ QComboBox::drop-down {{ border: none; width: 24px; }}
 QComboBox QAbstractItemView {{ background: {C['panel_alt']}; border: 1px solid {C['border']}; selection-background-color: {C['accent_dim']}; }}
 QSpinBox::up-button, QSpinBox::down-button, QDoubleSpinBox::up-button, QDoubleSpinBox::down-button {{ width: 0; border: none; }}
 
+QListWidget {{ background: {C['panel_alt']}; border: 1px solid {C['border']}; border-radius: 8px; padding: 4px; outline: none; }}
+QListWidget::item {{ padding: 8px 10px; border-radius: 6px; color: {C['text']}; }}
+QListWidget::item:hover {{ background: {C['panel_hi']}; }}
+QListWidget::item:selected {{ background: {C['accent_dim']}; color: {C['text']}; }}
 QCheckBox {{ spacing: 8px; }}
 QCheckBox::indicator {{ width: 18px; height: 18px; border-radius: 5px; border: 1px solid {C['border']}; background: {C['panel_alt']}; }}
 QCheckBox::indicator:checked {{ background: {C['accent']}; border-color: {C['accent']}; }}
