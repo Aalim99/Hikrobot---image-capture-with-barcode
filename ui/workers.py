@@ -6,17 +6,20 @@ VisionWorker  newest frame -> downscaled preview + barcode scan of the scan
               never a backlog). While the live view is zoomed in it also cuts
               the visible part from the full frame, so zooming shows real
               detail.
-SceneSaveTask converts the full frame, crops every board, writes the files.
+SceneSaveTask converts the full frame, crops every board, writes the files,
+              then adds the capture's rows to the day's report.
 """
 import copy
 import time
 from dataclasses import dataclass
+from datetime import datetime
 
 import cv2
 import numpy as np
 from PySide6.QtCore import QObject, QRunnable, QThread, Signal
 
 import app_log
+import capture_report
 import roi as roi_mod
 from barcode_scanner import scan_frame
 from board_finder import find_separate_boards
@@ -181,19 +184,29 @@ class SaveSignals(QObject):
 
 class SceneSaveTask(QRunnable):
     def __init__(self, signals, output_dir, scene, frame, panel_mode, details,
-                 jpeg_quality, image_format="jpg"):
+                 jpeg_quality, image_format="jpg", report=None, product="", trigger=""):
         super().__init__()
         self._signals = signals
         self._args = (output_dir, scene, frame, panel_mode, details, jpeg_quality, image_format)
+        self._report = report            # capture_report.CaptureReport, or None for no report
+        self._context = (product, trigger)
 
     def run(self):
         output_dir, scene, frame, panel_mode, details, quality, image_format = self._args
         label = scene.panel or next((b.sn for b in scene.boards if b.sn), "capture")
+        when = datetime.now()
         try:
-            saved = save_scene_capture(output_dir, scene, frame.bgr(best=True), panel_mode,
-                                       details=details, image_format=image_format, jpeg_quality=quality)
+            saved = save_scene_capture(output_dir, scene, frame.bgr(best=True), panel_mode, details=details,
+                                       image_format=image_format, jpeg_quality=quality, when=when)
         except Exception as exc:  # OSError (disk/permissions), cv2.error, MemoryError...
             app_log.get("save").exception("Saving %s failed", label)
             self._signals.failed.emit(f"{type(exc).__name__}: {exc}", label)
-        else:
-            self._signals.saved.emit(saved, saved.title)
+            return
+        if self._report is not None:
+            product, trigger = self._context
+            try:   # the images are safe on disk; a report hiccup must not turn this into a failed save
+                rows = capture_report.rows_for(saved, scene, output_dir, product, trigger, when)
+                self._report.add(capture_report.report_path(output_dir, when), rows)
+            except Exception:
+                app_log.get("save").exception("Adding %s to the capture report failed", saved.title)
+        self._signals.saved.emit(saved, saved.title)

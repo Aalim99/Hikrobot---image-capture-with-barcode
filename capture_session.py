@@ -141,6 +141,7 @@ class SceneSaved:
     folder: Path
     attempt: int
     boards: tuple              # (number, sn or None, saved image path or None)
+    full_image: Path | None = None
 
 
 def _first_sn(scene):
@@ -176,7 +177,8 @@ def save_scene_capture(
     attempt = next_attempt_number(folder, title)
     stem = f"{title}_attempt_{attempt}"
 
-    _write_atomic(folder / f"{stem}_full.{ext}", encode_image(image_bgr, ext, jpeg_quality))
+    full_path = folder / f"{stem}_full.{ext}"
+    _write_atomic(full_path, encode_image(image_bgr, ext, jpeg_quality))
     labeled = annotate.draw_scene(image_bgr, scene)
     _write_atomic(folder / f"{stem}_labeled.{ext}", encode_image(labeled, ext, jpeg_quality))
 
@@ -231,4 +233,4 @@ def save_scene_capture(
     with open(folder / "log.txt", "a", encoding="utf-8") as handle:
         handle.write("\n".join(log) + "\n\n")
 
-    return SceneSaved(title, folder, attempt, tuple(saved_boards))
+    return SceneSaved(title, folder, attempt, tuple(saved_boards), full_path)

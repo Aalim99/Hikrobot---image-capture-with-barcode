@@ -5,6 +5,7 @@ The camera here is a stand-in that shows whatever synthetic scene a test puts
 in front of it. Waiting uses a real QEventLoop: QTest.qWait holds Python's GIL
 while it waits, which starves the vision thread and makes everything crawl.
 """
+import csv
 import logging
 import time
 
@@ -15,6 +16,7 @@ from PySide6.QtCore import QEventLoop, QPoint, Qt, QTimer, qInstallMessageHandle
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMessageBox
 
+import capture_report
 import config
 import ui.main_window as main_window_module
 from frame import BGR, Frame
@@ -416,6 +418,80 @@ def test_capture_anyway_saves_unread_boards_as_not_read(cut_rig):
     batch = cut_rig.captures / f"BATCH_{SIX[0]}"
     assert (batch / f"BATCH_{SIX[0]}_attempt_1_02_NOT_READ.jpg").exists()
     assert "Captured with problems" in (batch / "log.txt").read_text()
+    board2 = report_rows(cut_rig)[1]
+    assert (board2["SN"], board2["SN source"], board2["Trigger"]) == ("", "not read", "capture anyway (operator)")
+    assert "Board 2: SN not read" in board2["Problems"]
+
+
+# ---------- capture report and search ----------
+
+def report_rows(rig):
+    paths = sorted((rig.captures / "_reports").glob("captures_*.csv"))
+    assert len(paths) == 1
+    with open(paths[0], encoding="utf-8-sig", newline="") as handle:
+        return list(csv.DictReader(handle))
+
+
+def test_every_capture_adds_its_boards_to_the_days_report(cut_rig):
+    image, _ = cut_scene(SIX, size=SIZE, angles=[0] * 6)
+    cut_rig.show(image)
+    cut_rig.arm()
+    assert wait_until(lambda: cut_rig.win.session_count == 1)
+    rows = report_rows(cut_rig)
+    assert [r["SN"] for r in rows] == SIX and [r["Board No"] for r in rows] == [str(i) for i in range(1, 7)]
+    assert {(r["Product"], r["Trigger"], r["SN source"], r["Capture"]) for r in rows} == {
+        ("Cut product", "automatic (every board read)", "read", f"BATCH_{SIX[0]}")}
+    assert all((cut_rig.captures / r["Crop image"]).is_file() and (cut_rig.captures / r["Full image"]).is_file()
+               for r in rows)
+    assert not cut_rig.win.report_warning.isVisible()
+
+
+def test_a_report_open_in_excel_shows_a_warning_and_catches_up_later(cut_rig, monkeypatch):
+    real_append = capture_report._append
+    locked = {"on": True}
+
+    def append(path, rows):
+        if locked["on"]:
+            raise PermissionError(13, "Permission denied", str(path))
+        real_append(path, rows)
+
+    monkeypatch.setattr(capture_report, "_append", append)
+    image, _ = cut_scene(SIX, size=SIZE, angles=[0] * 6)
+    cut_rig.show(image)
+    cut_rig.arm()
+    assert wait_until(lambda: cut_rig.win.session_count == 1)
+    win = cut_rig.win
+    assert win.report_warning.isVisible() and "6 rows will be added" in win.report_warning.text()
+    assert win.report_timer.isActive()
+    assert cut_rig.status() == "saved"                 # the images are saved: not a failed capture
+
+    locked["on"] = False                               # Excel closed; the timer's retry runs
+    win._retry_report()
+    assert not win.report_warning.isVisible() and not win.report_timer.isActive()
+    assert [r["SN"] for r in report_rows(cut_rig)] == SIX
+
+
+class FakeSearch:
+    made = []
+
+    def __init__(self, parent, output_dir, text=""):
+        FakeSearch.made.append((output_dir, text))
+
+    def exec(self):
+        return 0
+
+
+def test_find_field_and_ctrl_f_open_the_search(cut_rig, monkeypatch):
+    monkeypatch.setattr(main_window_module, "SearchDialog", FakeSearch)
+    FakeSearch.made = []
+    win = cut_rig.win
+    win.find_entry.setText("9500")
+    win.find_entry.returnPressed.emit()
+    assert FakeSearch.made == [(str(cut_rig.captures), "9500")] and win.find_entry.text() == ""
+    win.activateWindow()
+    win.find_entry.setFocus()
+    QTest.keyClick(win.find_entry, Qt.Key_F, Qt.ControlModifier)
+    assert FakeSearch.made[-1] == (str(cut_rig.captures), "")
 
 
 def test_stop_prevents_capture_and_start_resumes(cut_rig):

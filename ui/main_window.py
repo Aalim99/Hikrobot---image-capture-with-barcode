@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 
 import app_log
 import board_geometry
+import capture_report
 import config as config_module
 import roi as roi_mod
 from barcode_scanner import BACKEND_NAME
@@ -34,6 +35,7 @@ from hik_camera import CameraSettings
 from profiles import ProfileStore
 from ui.manual_sn_dialog import ManualSnDialog
 from ui.profile_dialog import ProfileDialog
+from ui.search_dialog import SearchDialog
 from ui.settings_dialog import SettingsDialog
 from ui.theme import C, mono, pill_style, sans
 from ui.video_view import VideoView
@@ -44,6 +46,7 @@ LOG = app_log.get("window")
 
 TICK_MS = 30
 HISTORY_LIMIT = 10
+REPORT_RETRY_MS = 20000   # rows waiting for a report that is open in Excel are retried this often
 STALE_FRAME_SECONDS = 3.0
 ALERT_BEEP_MS = 2500
 
@@ -143,6 +146,10 @@ class MainWindow(QMainWindow):
         self.save_signals = SaveSignals()
         self.save_signals.saved.connect(self._on_saved)
         self.save_signals.failed.connect(self._on_save_failed)
+        self.report = capture_report.CaptureReport()
+        self.report_timer = QTimer(self)
+        self.report_timer.setInterval(REPORT_RETRY_MS)
+        self.report_timer.timeout.connect(self._retry_report)
 
         self._build_ui()
         self._refresh_buttons()
@@ -166,6 +173,7 @@ class MainWindow(QMainWindow):
         QShortcut(QKeySequence("F3"), self, activated=self._toggle_edit)
         QShortcut(QKeySequence("F5"), self, activated=self._reconnect)
         QShortcut(QKeySequence("Escape"), self, activated=self._escape)
+        QShortcut(QKeySequence.Find, self, activated=self._open_search)
 
     # ---------- profile ----------
 
@@ -383,6 +391,20 @@ class MainWindow(QMainWindow):
         title = _caption("RECENT CAPTURES")
         title.setContentsMargins(4, 0, 0, 0)
         box.addWidget(title)
+        find = QHBoxLayout()
+        find.setSpacing(6)
+        self.find_entry = QLineEdit()
+        self.find_entry.setPlaceholderText("Find SN or panel…  (Ctrl+F)")
+        self.find_entry.setFont(mono(10))
+        self.find_entry.returnPressed.connect(self._open_search)
+        find.addWidget(self.find_entry, 1)
+        find.addWidget(_button("Find", "tool", self._open_search))
+        box.addLayout(find)
+        self.report_warning = QLabel("")
+        self.report_warning.setWordWrap(True)
+        self.report_warning.setStyleSheet(f"color: {C['warn']}; font-size: 9pt;")
+        self.report_warning.hide()
+        box.addWidget(self.report_warning)
         self.history_box = QVBoxLayout()
         self.history_box.setSpacing(4)
         box.addLayout(self.history_box)
@@ -771,7 +793,8 @@ class MainWindow(QMainWindow):
                  ", ".join(b.sn or f"#{b.number} not read" for b in scene.boards),
                  f"; problems: {' | '.join(scene.problems)}" if scene.problems else "")
         self.pool.start(SceneSaveTask(self.save_signals, self.settings["output_dir"], scene, frame, panel_mode,
-                                      details, self.settings["jpeg_quality"], self.settings["image_format"]))
+                                      details, self.settings["jpeg_quality"], self.settings["image_format"],
+                                      report=self.report, product=self.profile.name, trigger=trigger))
 
     def _on_saved(self, saved, title):
         LOG.info("Saved %s attempt %d (%d boards) in %s", title, saved.attempt, len(saved.boards), saved.folder)
@@ -782,8 +805,33 @@ class MainWindow(QMainWindow):
         self.history.insert(0, (datetime.now().strftime("%H:%M:%S"), title, saved.attempt, len(saved.boards)))
         del self.history[HISTORY_LIMIT:]
         self._render_history()
+        self._show_report_state()
         self._before = (None, "")
         self.engine.report_saved(title, saved.attempt, time.monotonic())
+
+    # ---------- capture report ----------
+
+    def _show_report_state(self):
+        waiting = self.report.waiting
+        if waiting:
+            self.report_warning.setText(
+                f"⚠ The capture report is open in another program (Excel?). {waiting} row"
+                f"{'s' if waiting != 1 else ''} will be added when it is closed.")
+            self.report_timer.start()
+        else:
+            self.report_timer.stop()
+        self.report_warning.setVisible(bool(waiting))
+
+    def _retry_report(self):
+        self.report.flush()
+        self._show_report_state()
+
+    def _open_search(self):
+        if self._editing:
+            return
+        dialog = SearchDialog(self, self.settings["output_dir"], self.find_entry.text())
+        self._modal(dialog.exec)
+        self.find_entry.clear()
 
     def _on_save_failed(self, message, title):
         self.engine.report_failed(message, time.monotonic())
@@ -1031,5 +1079,8 @@ class MainWindow(QMainWindow):
         self.worker.requestInterruption()
         self.worker.wait(3000)
         self.pool.waitForDone(15000)   # let any image still being written finish
+        self.report_timer.stop()
+        if self.report.flush():
+            self.report.dump_waiting()
         self.camera.close()
         super().closeEvent(event)

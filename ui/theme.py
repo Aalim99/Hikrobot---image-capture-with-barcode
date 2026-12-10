@@ -109,6 +109,10 @@ QListWidget {{ background: {C['panel_alt']}; border: 1px solid {C['border']}; bo
 QListWidget::item {{ padding: 8px 10px; border-radius: 6px; color: {C['text']}; }}
 QListWidget::item:hover {{ background: {C['panel_hi']}; }}
 QListWidget::item:selected {{ background: {C['accent_dim']}; color: {C['text']}; }}
+QTableWidget {{ background: {C['panel_alt']}; alternate-background-color: {C['panel']}; border: 1px solid {C['border']};
+    border-radius: 8px; gridline-color: {C['border']}; selection-background-color: {C['accent_dim']}; selection-color: {C['text']}; outline: none; }}
+QHeaderView::section {{ background: {C['panel']}; color: {C['muted']}; border: none; border-bottom: 1px solid {C['border']};
+    padding: 6px 8px; font-weight: 700; }}
 QCheckBox {{ spacing: 8px; }}
 QCheckBox::indicator {{ width: 18px; height: 18px; border-radius: 5px; border: 1px solid {C['border']}; background: {C['panel_alt']}; }}
 QCheckBox::indicator:checked {{ background: {C['accent']}; border-color: {C['accent']}; }}
