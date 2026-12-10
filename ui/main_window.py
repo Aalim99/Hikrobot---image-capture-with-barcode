@@ -1,15 +1,16 @@
 """The operator window: live view with numbered boards, scan-area editing,
-product profiles, Start/Stop, operator alerts and history."""
+product profiles, SN list, Start/Stop, operator alerts, history and search."""
 import time
 from collections import deque
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QThreadPool, QTimer, QUrl
+from PySide6.QtCore import QEvent, QSize, Qt, QThreadPool, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QFontMetrics, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
+    QFileDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -18,15 +19,19 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QScrollArea,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
 
 import app_log
+import board_checks
 import board_geometry
 import capture_report
 import config as config_module
 import roi as roi_mod
+import sn_list as sn_list_module
 from barcode_scanner import BACKEND_NAME
 from board_tracker import BoardTracker, Scene, SceneBoard, with_buffer
 from capture_engine import CaptureEngine
@@ -37,6 +42,7 @@ from ui.manual_sn_dialog import ManualSnDialog
 from ui.profile_dialog import ProfileDialog
 from ui.search_dialog import SearchDialog
 from ui.settings_dialog import SettingsDialog
+from ui.sn_list_dialog import MissingDialog
 from ui.theme import C, mono, pill_style, sans
 from ui.video_view import VideoView
 from ui.workers import SaveSignals, SceneSaveTask, VisionWorker
@@ -78,6 +84,45 @@ def _caption(text):
     label = QLabel(text)
     label.setObjectName("caption")
     return label
+
+
+class _SideList(QScrollArea):
+    """A borderless, scrolling column for a sidebar list, so a small window
+    scrolls the list instead of squashing its rows. It asks for the height of
+    its rows (down to `min_rows` rows when space is short); with
+    `fill=True` it asks for nothing and takes the space that is left."""
+
+    ROW = 34
+
+    def __init__(self, min_rows, fill=False):
+        super().__init__()
+        self._min_rows = min_rows
+        self.setObjectName("sidelist")
+        self.setWidgetResizable(True)
+        self.setFrameShape(QFrame.NoFrame)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Ignored if fill else QSizePolicy.Preferred)
+        if fill:
+            self.setMinimumHeight(min_rows * self.ROW)    # Ignored would otherwise let it shrink to nothing
+        holder = QWidget()
+        holder.setObjectName("sidelist_body")
+        holder.installEventFilter(self)
+        self.column = QVBoxLayout(holder)
+        self.column.setContentsMargins(0, 0, 0, 0)
+        self.column.setSpacing(4)
+        self.column.setAlignment(Qt.AlignTop)
+        self.setWidget(holder)
+
+    def sizeHint(self):
+        return QSize(super().sizeHint().width(), self.widget().sizeHint().height())
+
+    def minimumSizeHint(self):
+        return QSize(0, min(self.widget().sizeHint().height(), self._min_rows * self.ROW))
+
+    def eventFilter(self, watched, event):
+        if watched is self.widget() and event.type() == QEvent.LayoutRequest:
+            self.updateGeometry()     # rows were added or removed: the sidebar re-divides its height
+        return super().eventFilter(watched, event)
 
 
 def _set_variant(widget, variant):
@@ -127,6 +172,7 @@ class MainWindow(QMainWindow):
         self.session_count = 0      # captures
         self.session_boards = 0     # boards in those captures
         self.history = []           # (time, title, attempt, boards)
+        self.sn_list = self._load_sn_list()
 
         self._scene = Scene()
         self._geometry_samples = []
@@ -368,6 +414,39 @@ class MainWindow(QMainWindow):
         box.addLayout(row)
         layout.addWidget(counter)
 
+        listed = _card()
+        box = QVBoxLayout(listed)
+        box.setContentsMargins(14, 12, 14, 12)
+        box.setSpacing(6)
+        head = QHBoxLayout()
+        caption = _caption("SN LIST")
+        caption.setContentsMargins(4, 0, 0, 0)
+        head.addWidget(caption)
+        self.sn_list_name = QLabel("")
+        self.sn_list_name.setFont(mono(9, 700))
+        self.sn_list_name.setStyleSheet(f"color: {C['muted']};")
+        head.addWidget(self.sn_list_name, 1, Qt.AlignRight)
+        box.addLayout(head)
+        self.sn_list_bar = QProgressBar()
+        self.sn_list_bar.setTextVisible(False)
+        self.sn_list_bar.setStyleSheet(f"QProgressBar::chunk {{ background: {C['ok']}; border-radius: 5px; }}")
+        box.addWidget(self.sn_list_bar)
+        self.sn_list_progress = QLabel("")
+        self.sn_list_progress.setObjectName("hint")
+        self.sn_list_progress.setContentsMargins(4, 0, 0, 0)
+        box.addWidget(self.sn_list_progress)
+        buttons = QHBoxLayout()
+        buttons.setSpacing(6)
+        self.sn_import_btn = _button("Import…", "tool", self._import_sn_list)
+        self.sn_import_btn.setToolTip("Excel (.xlsx), .csv or .txt with the SNs in one column")
+        self.sn_missing_btn = _button("Missing…", "tool", self._show_missing)
+        self.sn_clear_btn = _button("Clear", "tool", self._clear_sn_list)
+        for button in (self.sn_import_btn, self.sn_missing_btn, self.sn_clear_btn):
+            buttons.addWidget(button)
+        buttons.addStretch()
+        box.addLayout(buttons)
+        layout.addWidget(listed)
+
         boards = _card()
         box = QVBoxLayout(boards)
         box.setContentsMargins(14, 14, 14, 14)
@@ -375,14 +454,13 @@ class MainWindow(QMainWindow):
         self.boards_caption = _caption("BOARDS IN VIEW")
         self.boards_caption.setContentsMargins(4, 0, 0, 0)
         box.addWidget(self.boards_caption)
-        self.boards_box = QVBoxLayout()
-        self.boards_box.setSpacing(4)
-        box.addLayout(self.boards_box)
-        box.addStretch()
+        self.boards_scroll = _SideList(min_rows=2)
+        self.boards_box = self.boards_scroll.column
+        box.addWidget(self.boards_scroll, 1)
         self.anyway_btn = _button("Capture anyway", "ghost", self._capture_anyway)
         self.anyway_btn.setToolTip("Save what is in view now, even with boards not read")
         box.addWidget(self.anyway_btn)
-        layout.addWidget(boards, 3)
+        layout.addWidget(boards)
 
         recent = _card()
         box = QVBoxLayout(recent)
@@ -405,14 +483,14 @@ class MainWindow(QMainWindow):
         self.report_warning.setStyleSheet(f"color: {C['warn']}; font-size: 9pt;")
         self.report_warning.hide()
         box.addWidget(self.report_warning)
-        self.history_box = QVBoxLayout()
-        self.history_box.setSpacing(4)
-        box.addLayout(self.history_box)
-        box.addStretch()
+        history = _SideList(min_rows=1, fill=True)
+        self.history_box = history.column
+        box.addWidget(history, 1)
         box.addWidget(_button("Open captures folder", "ghost", self._open_folder))
-        layout.addWidget(recent, 2)
+        layout.addWidget(recent, 1)
         self._render_history()
         self._render_boards()
+        self._render_sn_list()
         return side
 
     def _build_footer(self):
@@ -494,7 +572,7 @@ class MainWindow(QMainWindow):
     def _render_boards(self):
         scene = self._scene
         expected = self.profile.expected_boards
-        signature = (tuple((b.number, b.track_id, b.sn, b.source) for b in scene.boards), expected)
+        signature = (tuple((b.number, b.track_id, b.sn, b.source, b.issues) for b in scene.boards), expected)
         if signature == self._boards_signature:
             return
         self._boards_signature = signature
@@ -512,10 +590,13 @@ class MainWindow(QMainWindow):
             empty.setContentsMargins(4, 4, 0, 0)
             self.boards_box.addWidget(empty)
             return
+        first_problem = None
         for board in scene.boards[:24]:
-            colour = SOURCE_COLOURS.get(board.source, "err")
+            colour = "err" if board.issues else SOURCE_COLOURS.get(board.source, "err")
             text = board.sn or ("two SNs read - click" if board.source == "conflict" else "NOT READ - click to enter")
             tag = {"read": "", "manual": "typed", "none": "", "conflict": ""}[board.source]
+            if board.issues:
+                tag = ", ".join(t for t in (tag, board_checks.issue_text(board.issues)) if t)
             button = QPushButton(f"{board.number:>2}   {text}" + (f"   ({tag})" if tag else ""))
             button.setFocusPolicy(Qt.NoFocus)
             button.setCursor(Qt.PointingHandCursor)
@@ -527,10 +608,20 @@ class MainWindow(QMainWindow):
                 f"QPushButton:hover {{ background: {C['panel_hi']}; }}")
             button.clicked.connect(lambda _=False, tid=board.track_id: self._edit_board(tid))
             self.boards_box.addWidget(button)
+            if first_problem is None and (board.issues or board.source in ("none", "conflict")):
+                first_problem = button
         if len(scene.boards) > 24:
             more = QLabel(f"… and {len(scene.boards) - 24} more")
             more.setObjectName("hint")
             self.boards_box.addWidget(more)
+        if first_problem is not None:   # a short window scrolls the list: keep the board that needs work in view
+            QTimer.singleShot(0, lambda b=first_problem: self._show_in_list(b))
+
+    def _show_in_list(self, button):
+        try:
+            self.boards_scroll.ensureWidgetVisible(button, 0, 4)
+        except RuntimeError:   # the list was rebuilt in between and the button is gone
+            pass
 
     def _refresh_buttons(self):
         running, editing = self.engine.running, self._editing
@@ -695,8 +786,9 @@ class MainWindow(QMainWindow):
     # ---------- the loop ----------
 
     def _refresh_scene(self, now, raw_detected=True, unreadable=False):
-        self._scene = with_buffer(self.tracker.scene(self.profile.panel_enabled, self.profile.expected_boards),
-                                  self.profile.outline_buffer)
+        scene = self.tracker.scene(self.profile.panel_enabled, self.profile.expected_boards)
+        scene = with_buffer(scene, self.profile.outline_buffer)
+        self._scene = board_checks.apply(scene, self.sn_list)
         self.view.set_scene(self._scene, self.profile.panel_enabled)
         self._render_boards()
         self.engine.observe(now, self._scene, raw_detected, unreadable)
@@ -806,8 +898,97 @@ class MainWindow(QMainWindow):
         del self.history[HISTORY_LIMIT:]
         self._render_history()
         self._show_report_state()
+        if self.sn_list is not None and self.sn_list.mark_captured([sn for _, sn, _ in saved.boards if sn]):
+            self._save_sn_list()
+            self._render_sn_list()
         self._before = (None, "")
         self.engine.report_saved(title, saved.attempt, time.monotonic())
+
+    # ---------- SN list ----------
+
+    def _load_sn_list(self):
+        return sn_list_module.SnList.load(sn_list_module.list_path(self.profile.name))
+
+    def _save_sn_list(self):
+        try:
+            self.sn_list.save(sn_list_module.list_path(self.profile.name))
+        except OSError:
+            LOG.exception("Could not save the SN list of %s", self.profile.name)
+
+    def _render_sn_list(self):
+        listed = self.sn_list
+        self.sn_missing_btn.setVisible(listed is not None)
+        self.sn_clear_btn.setVisible(listed is not None)
+        self.sn_list_bar.setVisible(listed is not None)
+        if listed is None:
+            self.sn_list_name.setText("")
+            self.sn_list_progress.setText("none - every SN is accepted")
+            return
+        metrics = QFontMetrics(self.sn_list_name.font())
+        self.sn_list_name.setText(metrics.elidedText(listed.name, Qt.ElideMiddle, 190))
+        self.sn_list_name.setToolTip(f"{listed.source or listed.name}\nimported {listed.imported_at}")
+        self.sn_list_bar.setMaximum(max(1, listed.total))
+        self.sn_list_bar.setValue(listed.done)
+        left = listed.total - listed.done
+        self.sn_list_progress.setText(f"{listed.done} / {listed.total} captured"
+                                      + (f"  ·  {left} to go" if left else "  ·  all captured"))
+
+    def _import_sn_list(self):
+        if self._editing or self._dialog_open:
+            return
+        start = str(Path(self.sn_list.source).parent) if self.sn_list is not None and self.sn_list.source else ""
+        path, _ = self._modal(lambda: QFileDialog.getOpenFileName(
+            self, f"Import the SN list for {self.profile.name}", start,
+            "SN lists (*.xlsx *.xlsm *.csv *.txt);;All files (*)"))
+        if not path:
+            return
+        try:
+            result = sn_list_module.read_sn_file(path, self.profile.sn_regex())
+        except sn_list_module.SnListError as exc:
+            message = str(exc)
+            LOG.warning("SN list %s not imported: %s", path, message)
+            self._modal(lambda: QMessageBox.critical(self, "SN list not imported", message))
+            return
+        replacing = ""
+        if self.sn_list is not None:
+            replacing = (f"\n\nThis replaces {self.sn_list.name} ({self.sn_list.done} / {self.sn_list.total} "
+                         "captured). SNs in both lists stay marked as captured.")
+        answer = self._modal(lambda: QMessageBox.question(
+            self, "Import SN list", f"{result.summary()}\n\nUse this list for {self.profile.name}?{replacing}",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes))
+        if answer != QMessageBox.Yes:
+            return
+        new = sn_list_module.SnList.from_import(path, result)
+        if self.sn_list is not None:
+            new.captured = {k: v for k, v in self.sn_list.captured.items() if new.contains(k)}
+        self.sn_list = new
+        self._save_sn_list()
+        LOG.info("SN list imported for %s: %s (%d SNs, %s; %d repeated, %d padded, %d left out)",
+                 self.profile.name, new.name, new.total, result.where, result.duplicates,
+                 len(result.padded), len(result.not_matching))
+        self._render_sn_list()
+        self._refresh_scene(time.monotonic(), raw_detected=False)
+
+    def _show_missing(self):
+        if self.sn_list is None or self._editing or self._dialog_open:
+            return
+        self._modal(MissingDialog(self, self.sn_list).exec)
+
+    def _clear_sn_list(self):
+        if self.sn_list is None or self._editing or self._dialog_open:
+            return
+        answer = self._modal(lambda: QMessageBox.question(
+            self, "Clear SN list", f"Stop checking SNs against {self.sn_list.name} for {self.profile.name}?\n\n"
+            f"{self.sn_list.done} / {self.sn_list.total} were captured.", QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No))
+        if answer != QMessageBox.Yes:
+            return
+        LOG.info("SN list %s cleared for %s (%d / %d captured)", self.sn_list.name, self.profile.name,
+                 self.sn_list.done, self.sn_list.total)
+        sn_list_module.clear(self.profile.name)
+        self.sn_list = None
+        self._render_sn_list()
+        self._refresh_scene(time.monotonic(), raw_detected=False)
 
     # ---------- capture report ----------
 
@@ -859,8 +1040,17 @@ class MainWindow(QMainWindow):
         if blocked:
             self._modal(lambda: QMessageBox.critical(self, "Capture failed", f"Cannot capture: {blocked}."))
             return
+        if self.sn_list is not None and not self.sn_list.contains(sn):
+            answer = self._modal(lambda: QMessageBox.question(
+                self, "Not in the SN list", f"{sn} is not in the SN list ({self.sn_list.name}).\n\n"
+                "Capture it anyway?", QMessageBox.Yes | QMessageBox.No, QMessageBox.No))
+            if answer != QMessageBox.Yes:
+                LOG.info("Single board typed: %s is not in the SN list; not captured", sn)
+                return
+            LOG.info("Single board typed: %s is not in the SN list; captured anyway", sn)
         LOG.info("Single board typed: %s", sn)
-        scene = Scene((SceneBoard(1, -1, sn, "manual"),), None, "off", (), True, ("", (sn,)))
+        scene = board_checks.apply(Scene((SceneBoard(1, -1, sn, "manual"),), None, "off", (), True, ("", (sn,))),
+                                   self.sn_list)
         self.engine.begin_capture(scene.key, time.monotonic())
         self._request_capture(scene, "manual entry", panel_mode=False)
         self.manual_entry.clear()
@@ -904,7 +1094,7 @@ class MainWindow(QMainWindow):
         if board is None:
             return
         dialog = ManualSnDialog(self, f"Board {board.number}", f"Board {board.number}: enter its serial number",
-                                board.sn or "", self.profile.sn_regex())
+                                board.sn or "", self.profile.sn_regex(), sn_list=self.sn_list)
         if self._modal(dialog.exec):
             value = dialog.value()
             if value is not None:
@@ -985,6 +1175,8 @@ class MainWindow(QMainWindow):
     def _profile_changed(self):
         """Something about the active profile changed: re-read everything from it."""
         self.worker.set_profile(self.profile)
+        self.sn_list = self._load_sn_list()
+        self._render_sn_list()
         self.tracker.reset()
         self.engine.reset_observation()
         self.view.set_roi(self.roi)

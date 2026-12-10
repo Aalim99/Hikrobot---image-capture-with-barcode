@@ -81,13 +81,21 @@ def rows_for(saved, scene, output_dir, product, trigger, when: datetime) -> list
         quality = getattr(board, "quality", None)
         rows.append([
             when.strftime("%Y-%m-%d"), when.strftime("%H:%M:%S"), product, saved.title, scene.panel or "",
-            number, sn or "", source, _in_list_text(getattr(board, "in_list", None)),
+            number, sn or "", source, _in_list_text(board.in_list if board is not None else None),
             _number(quality, "sharpness"), _number(quality, "brightness"),
-            ", ".join(getattr(board, "issues", ()) or ()) or ("ok" if quality else ""),
+            _quality_text(board, quality),
             trigger, saved.attempt, _relative(path, output_dir), full,
             " | ".join(board_problems(scene.problems, number)),
         ])
     return rows
+
+
+def _quality_text(board, quality) -> str:
+    """The board's image-quality issues, "ok" once it was measured without any."""
+    if board is None:
+        return ""
+    image_issues = [i for i in board.issues if i != "not_in_list"]
+    return ", ".join(image_issues) or ("ok" if quality is not None else "")
 
 
 def _in_list_text(value) -> str:

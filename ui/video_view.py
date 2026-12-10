@@ -28,6 +28,7 @@ from PySide6.QtGui import QColor, QFontMetricsF, QImage, QPainter, QPainterPath,
 from PySide6.QtWidgets import QWidget
 
 import roi as roi_mod
+from board_checks import issue_text
 from ui.theme import C, mono, qcolor, sans
 from viewport import STEP, Viewport
 
@@ -531,12 +532,12 @@ class VideoView(QWidget):
             return
         visible = self._visible_rect(rect)
         for board in self._scene.boards:
-            colour = BOARD_COLOURS.get(board.source, "err")
+            colour = "err" if board.issues else BOARD_COLOURS.get(board.source, "err")
             if board.box is not None:
                 points = [self._to_screen(x, y, rect) for x, y in board.box.corners]
                 if not QPolygonF(points).boundingRect().intersects(visible):
                     continue      # zoomed in elsewhere: no label floating over empty space
-                if board.source in ("none", "conflict"):
+                if board.source in ("none", "conflict") or board.issues:
                     fill = QPainterPath()
                     fill.addPolygon(QPolygonF(points))
                     painter.fillPath(fill, qcolor("err", 55))
@@ -566,7 +567,7 @@ class VideoView(QWidget):
             painter.drawText(QRectF(badge.x() - radius, badge.y() - radius, 2 * radius, 2 * radius),
                              Qt.AlignCenter, str(board.number))
             if board.sn:
-                text = board.sn
+                text = board.sn + (f" · {issue_text(board.issues)}" if board.issues else "")
             elif board.source == "conflict":
                 text = "TWO SNs - click"
             else:

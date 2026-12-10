@@ -16,8 +16,11 @@ from PySide6.QtCore import QEventLoop, QPoint, Qt, QTimer, qInstallMessageHandle
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMessageBox
 
+import openpyxl
+
 import capture_report
 import config
+import sn_list
 import ui.main_window as main_window_module
 from frame import BGR, Frame
 from profiles import Profile, ProfileStore
@@ -27,6 +30,7 @@ from ui.main_window import MainWindow
 from ui.theme import STYLESHEET
 
 SIX = [str(12349500 + i) for i in range(6)]
+QUESTION = {"answer": QMessageBox.Yes}     # what the operator answers to a Yes/No question
 SIZE = (2000, 1400)
 BLANK = np.full((SIZE[1], SIZE[0], 3), 245, np.uint8)
 
@@ -93,9 +97,11 @@ class FakeDialog:
     """Stands in for ManualSnDialog: 'types' the queued answer."""
     answers = []
     asked = []
+    sn_lists = []
 
-    def __init__(self, parent, title, prompt, current="", pattern=None):
+    def __init__(self, parent, title, prompt, current="", pattern=None, sn_list=None):
         FakeDialog.asked.append(title)
+        FakeDialog.sn_lists.append(sn_list)
         self._answer = None
 
     def exec(self):
@@ -143,12 +149,15 @@ class Rig:
 
 def make_rig(qapp, tmp_path, monkeypatch, profile):
     monkeypatch.setattr(config, "SETTINGS_PATH", tmp_path / "settings.json")
+    monkeypatch.setattr(sn_list, "SN_LISTS_DIR", tmp_path / "sn_lists")
     boxes = []
     for kind in ("critical", "warning", "information"):
         monkeypatch.setattr(QMessageBox, kind, lambda *a, _k=kind, **kw: boxes.append((_k, a)))
+    QUESTION["answer"] = QMessageBox.Yes
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **kw: boxes.append(("question", a)) or QUESTION["answer"])
     monkeypatch.setattr(main_window_module, "ManualSnDialog", FakeDialog)
     monkeypatch.setattr(main_window_module, "_beep", lambda: boxes.append(("beep", ())))
-    FakeDialog.answers, FakeDialog.asked = [], []
+    FakeDialog.answers, FakeDialog.asked, FakeDialog.sn_lists = [], [], []
 
     settings = config.load_settings()
     settings.update(output_dir=str(tmp_path / "captures"), capture_delay_seconds=0.3,
@@ -613,3 +622,151 @@ def test_legacy_scan_area_moves_into_the_first_profile(qapp, tmp_path, monkeypat
         assert (tmp_path / "profiles.json").exists()
     finally:
         win.close()
+
+
+# ---------- SN list ----------
+
+def write_list(path, sns):
+    book = openpyxl.Workbook()
+    book.active.append(["No", "Serial number"])
+    for i, sn in enumerate(sns, start=1):
+        book.active.append([i, int(sn)])          # as Excel stores a typed number
+    book.save(path)
+    return path
+
+
+def import_list(rig, monkeypatch, sns, name="lot_7.xlsx"):
+    path = write_list(rig.tmp_path / name, sns)
+    monkeypatch.setattr(main_window_module.QFileDialog, "getOpenFileName", lambda *a, **kw: (str(path), ""))
+    rig.win.sn_import_btn.click()
+    return path
+
+
+def test_a_board_outside_the_sn_list_holds_the_capture_until_capture_anyway(cut_rig, monkeypatch):
+    win = cut_rig.win
+    import_list(cut_rig, monkeypatch, SIX[:5])                  # board 6 is not on the list
+    question = next(a for kind, a in cut_rig.boxes if kind == "question")
+    assert "5 SNs found in sheet 'Sheet', column B" in question[2]
+    assert win.sn_list.total == 5 and win.sn_list_progress.text().startswith("0 / 5 captured")
+    assert (cut_rig.tmp_path / "sn_lists" / "Cut product.json").is_file()
+
+    image, _ = cut_scene(SIX, size=SIZE, angles=[0] * 6)
+    cut_rig.show(image)
+    cut_rig.arm()
+    assert wait_until(lambda: cut_rig.status() == "attention")
+    assert wait_until(lambda: win.alert.isVisible())
+    assert f"Board 6: SN {SIX[5]} is not in the SN list (lot_7.xlsx)" in win.alert_text.text()
+    board6 = next(b for b in win._scene.boards if b.number == 6)
+    assert board6.issues == ("not_in_list",) and board6.in_list is False
+    pump(600)
+    assert cut_rig.files() == [], "nothing is saved while a board is not on the list"
+
+    FakeDialog.answers = [None]                                  # the operator looks, then cancels
+    QTest.mouseClick(win.view, Qt.LeftButton, Qt.NoModifier, cut_rig.pos(*board6.center))
+    assert FakeDialog.sn_lists[-1] is win.sn_list               # the entry dialog checks the list too
+
+    win.alert_anyway_btn.click()
+    assert wait_until(lambda: win.session_count == 1)
+    rows = report_rows(cut_rig)
+    assert [r["In SN list"] for r in rows] == ["yes"] * 5 + ["no"]
+    assert "is not in the SN list" in rows[5]["Problems"]
+    listing = (cut_rig.captures / f"BATCH_{SIX[0]}" / f"BATCH_{SIX[0]}_attempt_1_boards.txt").read_text()
+    assert f"6\t{SIX[5]}\tread" in listing and listing.rstrip().endswith("\tno")
+    assert win.sn_list_progress.text() == "5 / 5 captured  ·  all captured"
+    stored = sn_list.SnList.load(cut_rig.tmp_path / "sn_lists" / "Cut product.json")
+    assert stored.done == 5 and stored.missing() == []
+
+
+def test_boards_on_the_list_are_captured_and_counted(cut_rig, monkeypatch):
+    win = cut_rig.win
+    extra = ["12349590", "12349591"]
+    import_list(cut_rig, monkeypatch, SIX + extra)
+    image, _ = cut_scene(SIX, size=SIZE, angles=[0] * 6)
+    cut_rig.show(image)
+    cut_rig.arm()
+    assert wait_until(lambda: win.session_count == 1)
+    assert win.sn_list_progress.text() == "6 / 8 captured  ·  2 to go"
+    assert win.sn_list_bar.value() == 6 and win.sn_list_bar.maximum() == 8
+    shown = []
+
+    class FakeMissing:
+        def __init__(self, parent, listed):
+            shown.append(listed.missing())
+
+        def exec(self):
+            return 0
+
+    monkeypatch.setattr(main_window_module, "MissingDialog", FakeMissing)
+    win.sn_missing_btn.click()
+    assert shown == [extra]
+
+
+def test_re_importing_keeps_what_was_captured(cut_rig, monkeypatch):
+    win = cut_rig.win
+    import_list(cut_rig, monkeypatch, SIX[:3])
+    win.sn_list.mark_captured(SIX[:2])
+    import_list(cut_rig, monkeypatch, SIX[1:4], name="lot_7_v2.xlsx")
+    question = [a for kind, a in cut_rig.boxes if kind == "question"][-1]
+    assert "This replaces lot_7.xlsx (2 / 3 captured)" in question[2]
+    assert win.sn_list.name == "lot_7_v2.xlsx" and win.sn_list.missing() == SIX[2:4]
+
+
+def test_each_product_has_its_own_sn_list(cut_rig, monkeypatch):
+    win = cut_rig.win
+    import_list(cut_rig, monkeypatch, SIX)
+    win.profiles.put(Profile(name="Other product", panel_enabled=False))
+    win._fill_profile_combo()
+    win._profile_chosen(win.profile_combo.findText("Other product"))
+    assert win.sn_list is None and win.sn_list_progress.text() == "none - every SN is accepted"
+    assert not win.sn_clear_btn.isVisible()
+    win._profile_chosen(win.profile_combo.findText("Cut product"))
+    assert win.sn_list is not None and win.sn_list.total == 6
+
+
+def test_clearing_the_list_stops_the_check(cut_rig, monkeypatch):
+    win = cut_rig.win
+    import_list(cut_rig, monkeypatch, SIX[:1])
+    QUESTION["answer"] = QMessageBox.No
+    win.sn_clear_btn.click()
+    assert win.sn_list is not None
+    QUESTION["answer"] = QMessageBox.Yes
+    win.sn_clear_btn.click()
+    assert win.sn_list is None and not (cut_rig.tmp_path / "sn_lists" / "Cut product.json").exists()
+    image, _ = cut_scene(SIX, size=SIZE, angles=[0] * 6)
+    cut_rig.show(image)
+    cut_rig.arm()
+    assert wait_until(lambda: win.session_count == 1)
+
+
+def test_a_file_without_sns_is_refused_with_the_reason(cut_rig, monkeypatch):
+    path = cut_rig.tmp_path / "wrong.xlsx"
+    book = openpyxl.Workbook()
+    book.active.append(["SN"])
+    book.active.append(["CB000001"])
+    book.save(path)
+    monkeypatch.setattr(main_window_module.QFileDialog, "getOpenFileName", lambda *a, **kw: (str(path), ""))
+    cut_rig.win.sn_import_btn.click()
+    assert cut_rig.win.sn_list is None
+    critical = [a for kind, a in cut_rig.boxes if kind == "critical"]
+    assert critical and "right product" in critical[-1][2]
+
+
+def test_declining_the_import_changes_nothing(cut_rig, monkeypatch):
+    QUESTION["answer"] = QMessageBox.No
+    import_list(cut_rig, monkeypatch, SIX)
+    assert cut_rig.win.sn_list is None and not (cut_rig.tmp_path / "sn_lists").exists()
+
+
+def test_a_typed_single_board_outside_the_list_asks_first(cut_rig, monkeypatch):
+    win = cut_rig.win
+    import_list(cut_rig, monkeypatch, SIX)
+    cut_rig.arm()
+    QUESTION["answer"] = QMessageBox.No
+    win.manual_entry.setText("12349599")
+    win.capture_btn.click()
+    pump(500)
+    assert win.session_count == 0 and win.manual_entry.text() == "12349599"
+    QUESTION["answer"] = QMessageBox.Yes
+    win.capture_btn.click()
+    assert wait_until(lambda: win.session_count == 1)
+    assert report_rows(cut_rig)[0]["In SN list"] == "no"

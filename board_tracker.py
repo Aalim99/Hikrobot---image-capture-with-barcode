@@ -31,6 +31,8 @@ class SceneBoard:
     box: object = None
     center: tuple = (0.0, 0.0)
     candidates: tuple = ()
+    in_list: bool | None = None    # SN in the product's SN list (None = no list, or no SN)
+    issues: tuple = ()             # board_checks issue names, e.g. ("not_in_list",)
 
 
 @dataclass(frozen=True)

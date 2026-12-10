@@ -42,8 +42,21 @@ def test_panel_mode_makes_a_panel_folder_with_a_subfolder_per_board(tmp_path):
     assert _read(folder / "1234T56T7654321-000626_attempt_1_full.jpg").shape[:2] == image.shape[:2]
 
     listing = (folder / "1234T56T7654321-000626_attempt_1_boards.txt").read_text().splitlines()
-    assert "No\tSN\tSource\tImage" in listing
-    assert "1\t12349520\tread\t1234T56T7654321-000626/01_12349520/12349520_attempt_1.jpg" in listing
+    assert "No\tSN\tSource\tImage\tIn SN list" in listing
+    assert "1\t12349520\tread\t1234T56T7654321-000626/01_12349520/12349520_attempt_1.jpg\t-" in listing
+
+
+def test_the_listing_says_which_boards_were_in_the_sn_list(tmp_path):
+    from dataclasses import replace
+    image, truth = cut_scene(SNS, size=(1800, 900), cols=3, angles=[0, 0, 0])
+    scene = _scene(truth, panel="P-1")
+    scene = replace(scene, boards=(replace(scene.boards[0], in_list=True),
+                                   replace(scene.boards[1], in_list=False, issues=("not_in_list",)),
+                                   scene.boards[2]))
+    saved = save_scene_capture(str(tmp_path), scene, image, panel_mode=True)
+    rows = (saved.folder / "P-1_attempt_1_boards.txt").read_text().splitlines()[4:]
+    assert [r.split("\t")[-1] for r in rows] == ["yes", "no", "-"]
+    assert saved.full_image == saved.folder / "P-1_attempt_1_full.jpg" and saved.full_image.is_file()
 
 
 def test_the_same_panel_again_is_attempt_2_and_nothing_is_overwritten(tmp_path):

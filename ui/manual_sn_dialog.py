@@ -2,8 +2,9 @@
 
 The field takes typing or a handheld barcode scanner (a scanner types the
 code and presses Enter, like a keyboard). The entry is checked against the
-profile's rule; a mismatch is shown but allowed, since the operator may know
-better than the rule.
+profile's rule and the product's SN list; a mismatch is shown but allowed,
+since the operator may know better than the rule. (An SN outside the list
+still holds the capture until 'Capture anyway'.)
 """
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout
@@ -14,11 +15,12 @@ from ui.theme import C, mono
 class ManualSnDialog(QDialog):
     CLEARED = ""   # value() after "Clear entry"
 
-    def __init__(self, parent, title, prompt, current="", pattern=None):
+    def __init__(self, parent, title, prompt, current="", pattern=None, sn_list=None):
         super().__init__(parent)
         self.setWindowTitle(title)
         self.setMinimumWidth(460)
         self._pattern = pattern
+        self._sn_list = sn_list
         self._result = None
 
         root = QVBoxLayout(self)
@@ -66,15 +68,25 @@ class ManualSnDialog(QDialog):
     def _check(self, text):
         text = text.strip()
         self.ok_btn.setEnabled(bool(text))
-        if not text or self._pattern is None:
+        if not text:
             self.check_label.setText("")
             return
-        if self._pattern.search(text):
-            self.check_label.setText("✓ matches this product's rule")
-            self.check_label.setStyleSheet(f"color: {C['ok']};")
-        else:
-            self.check_label.setText("⚠ does not match this product's rule - it will still be used if you press OK")
-            self.check_label.setStyleSheet(f"color: {C['warn']};")
+        lines, good = [], True
+        if self._pattern is not None:
+            if self._pattern.search(text):
+                lines.append("✓ matches this product's rule")
+            else:
+                lines.append("⚠ does not match this product's rule - it will still be used if you press OK")
+                good = False
+        if self._sn_list is not None:
+            if self._sn_list.contains(text):
+                lines.append(f"✓ in the SN list ({self._sn_list.name})")
+            else:
+                lines.append(f"⚠ NOT in the SN list ({self._sn_list.name}) - the capture waits until "
+                             "'Capture anyway' is pressed")
+                good = False
+        self.check_label.setText("\n".join(lines))
+        self.check_label.setStyleSheet(f"color: {C['ok'] if good else C['warn']};")
 
     def _ok(self):
         text = self.entry.text().strip()

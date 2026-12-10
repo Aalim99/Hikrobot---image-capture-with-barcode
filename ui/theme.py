@@ -113,6 +113,12 @@ QTableWidget {{ background: {C['panel_alt']}; alternate-background-color: {C['pa
     border-radius: 8px; gridline-color: {C['border']}; selection-background-color: {C['accent_dim']}; selection-color: {C['text']}; outline: none; }}
 QHeaderView::section {{ background: {C['panel']}; color: {C['muted']}; border: none; border-bottom: 1px solid {C['border']};
     padding: 6px 8px; font-weight: 700; }}
+#sidelist, #sidelist_body {{ background: transparent; border: none; }}
+QScrollBar:vertical {{ background: transparent; width: 8px; margin: 0; }}
+QScrollBar::handle:vertical {{ background: {C['border']}; border-radius: 4px; min-height: 24px; }}
+QScrollBar::handle:vertical:hover {{ background: {C['panel_hi']}; }}
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background: transparent; }}
 QCheckBox {{ spacing: 8px; }}
 QCheckBox::indicator {{ width: 18px; height: 18px; border-radius: 5px; border: 1px solid {C['border']}; background: {C['panel_alt']}; }}
 QCheckBox::indicator:checked {{ background: {C['accent']}; border-color: {C['accent']}; }}

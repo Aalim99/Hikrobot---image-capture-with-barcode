@@ -7,7 +7,7 @@ One board (save_capture):
 Several boards at once (save_scene_capture), panel mode ON:
     {out}/{PANEL}/{PANEL}_attempt_N_full.jpg       the whole picture
     {out}/{PANEL}/{PANEL}_attempt_N_labeled.jpg    numbers + SNs drawn on it
-    {out}/{PANEL}/{PANEL}_attempt_N_boards.txt     No / SN / how it was read / file
+    {out}/{PANEL}/{PANEL}_attempt_N_boards.txt     No / SN / how it was read / file / in SN list
     {out}/{PANEL}/log.txt
     {out}/{PANEL}/01_{SN}/{SN}_attempt_N.jpg       crop of board 1 ...
 
@@ -211,10 +211,11 @@ def save_scene_capture(
                 _write_atomic(path, encode_image(crop, ext, jpeg_quality))
         saved_boards.append((board.number, board.sn, path))
 
-    lines = [f"Captured {stamp}", f"Panel: {scene.panel or '-'}", "", "No\tSN\tSource\tImage"]
+    lines = [f"Captured {stamp}", f"Panel: {scene.panel or '-'}", "", "No\tSN\tSource\tImage\tIn SN list"]
     for (number, sn, path), board in zip(saved_boards, scene.boards):
         image_name = path.relative_to(Path(output_dir)).as_posix() if path else "-"
-        lines.append(f"{number}\t{sn or 'NOT_READ'}\t{board.source}\t{image_name}")
+        in_list = "-" if board.in_list is None else ("yes" if board.in_list else "no")
+        lines.append(f"{number}\t{sn or 'NOT_READ'}\t{board.source}\t{image_name}\t{in_list}")
     _write_atomic(folder / f"{stem}_boards.txt", ("\n".join(lines) + "\n").encode("utf-8"))
 
     log = [f"=== Attempt {attempt} - {stamp} ===",
