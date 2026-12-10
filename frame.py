@@ -97,9 +97,14 @@ class Frame:
 
         Returns (image, scale) where scale = preview_size / frame_size.
         """
-        scale = min(1.0, max_dim / max(self.width, self.height))
-        bgr = self._to_bgr(self.data)
-        if scale < 1.0:
-            size = (max(1, int(round(self.width * scale))), max(1, int(round(self.height * scale))))
-            bgr = cv2.resize(bgr, size, interpolation=cv2.INTER_AREA)
-        return bgr, scale
+        return shrink(self._to_bgr(self.data), max_dim)
+
+
+def shrink(bgr, max_dim):
+    """`bgr` scaled down so its longest edge is <= max_dim: (image, scale)."""
+    height, width = bgr.shape[:2]
+    scale = min(1.0, max_dim / max(width, height))
+    if scale < 1.0:
+        size = (max(1, int(round(width * scale))), max(1, int(round(height * scale))))
+        bgr = cv2.resize(bgr, size, interpolation=cv2.INTER_AREA)
+    return bgr, scale

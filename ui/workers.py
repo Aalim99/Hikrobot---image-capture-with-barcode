@@ -3,7 +3,9 @@
 VisionWorker  newest frame -> downscaled preview + barcode scan of the scan
               area + (cut boards) board outlines -> one PanelScan. Skips
               frames when it cannot keep up (always works on the latest one,
-              never a backlog).
+              never a backlog). While the live view is zoomed in it also cuts
+              the visible part from the full frame, so zooming shows real
+              detail.
 SceneSaveTask converts the full frame, crops every board, writes the files.
 """
 import copy
@@ -23,9 +25,12 @@ from board_geometry import code_center
 from board_layout import build_scan
 from board_rules import classify
 from capture_session import save_scene_capture
+from frame import shrink
 from profiles import Profile
 
 PREVIEW_MAX_DIM = 1600
+DETAIL_MAX_DIM = 2560             # the sharp cut shown while zoomed in, longest edge
+DETAIL_SLACK = 0.25               # cut this much extra round the visible part, for small pans
 UNREADABLE_PROBE_INTERVAL = 0.4   # the "barcode present but unreadable?" probe is slower
 MIN_CYCLE = 0.04                  # never spin faster than ~25 scans/s
 
@@ -41,6 +46,35 @@ class VisionResult:
     scanned: bool = False          # False while scanning is switched off
     generation: int = 0            # which scan settings produced this (see VisionWorker)
     seconds: float = 0.0           # how long this scan took
+    detail: np.ndarray | None = None      # (h, w, 3) RGB cut of the zoomed-in part, sharper than the preview
+    detail_rect: tuple | None = None      # the frame pixels `detail` covers
+
+
+def detail_cut(full_bgr, area, preview_scale):
+    """The part of the frame the zoomed-in view shows, at the resolution the
+    screen can use (never more than the sensor has). None when the preview is
+    already as sharp as the screen needs.
+
+    Returns (rgb, (left, top, width, height)) or (None, None)."""
+    frame_h, frame_w = full_bgr.shape[:2]
+    left, top, width, height = area.rect
+    if width <= 0 or height <= 0:
+        return None, None
+    needed = max(area.screen[0] / width, area.screen[1] / height)   # screen px per frame px
+    if preview_scale >= needed * 0.95:
+        return None, None
+    x0 = max(0, int(left - DETAIL_SLACK * width))
+    y0 = max(0, int(top - DETAIL_SLACK * height))
+    x1 = min(frame_w, int(left + width + DETAIL_SLACK * width + 1))
+    y1 = min(frame_h, int(top + height + DETAIL_SLACK * height + 1))
+    if x1 <= x0 or y1 <= y0:
+        return None, None
+    cut = full_bgr[y0:y1, x0:x1]
+    scale = min(1.0, needed, DETAIL_MAX_DIM / max(cut.shape[:2]))
+    if scale < 1.0:
+        size = (max(1, int(round(cut.shape[1] * scale))), max(1, int(round(cut.shape[0] * scale))))
+        cut = cv2.resize(cut, size, interpolation=cv2.INTER_AREA)
+    return np.ascontiguousarray(cv2.cvtColor(cut, cv2.COLOR_BGR2RGB)), (x0, y0, x1 - x0, y1 - y0)
 
 
 def _inside(pixels, point):
@@ -56,6 +90,7 @@ class VisionWorker(QThread):
         self._camera = camera
         self._profile = copy.deepcopy(profile or Profile())
         self._scanning = True
+        self._view = None     # viewport.VisibleArea while the live view is zoomed in
         self.generation = 0   # bumped whenever the scan settings change
 
     # Called from the UI thread; swapping a reference is atomic enough here.
@@ -69,6 +104,11 @@ class VisionWorker(QThread):
     def set_scanning(self, scanning: bool):
         self._scanning = scanning
         self.generation += 1
+
+    def set_view(self, area):
+        """What the zoomed-in live view shows (None = whole frame). Not a scan
+        setting: results already queued stay valid."""
+        self._view = area
 
     def run(self):
         last_id = None
@@ -100,12 +140,19 @@ class VisionWorker(QThread):
                 self.msleep(int(spare * 1000))
 
     def _process(self, frame, probe):
-        bgr, scale = frame.preview(PREVIEW_MAX_DIM)
+        view = self._view
+        detail = detail_rect = None
+        if view is None:
+            bgr, scale = frame.preview(PREVIEW_MAX_DIM)
+        else:   # one colour conversion of the whole frame serves the preview and the zoomed cut
+            full = frame.bgr()
+            bgr, scale = shrink(full, PREVIEW_MAX_DIM)
+            detail, detail_rect = detail_cut(full, view, scale)
         preview = np.ascontiguousarray(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
         size = (frame.width, frame.height)
         scanned, profile = self._scanning, self._profile
         if not scanned:
-            return VisionResult(frame.frame_id, preview, size)
+            return VisionResult(frame.frame_id, preview, size, detail=detail, detail_rect=detail_rect)
 
         area = roi_mod.Roi.from_list(profile.scan_area)
         pixels = roi_mod.to_pixels(area, frame.width, frame.height) if area else None
@@ -123,7 +170,7 @@ class VisionWorker(QThread):
 
         scan = build_scan(detections, profile, outlines, size)
         return VisionResult(frame.frame_id, preview, size, scan, decoded.unreadable_rect,
-                            bool(detections) or bool(outlines), True)
+                            bool(detections) or bool(outlines), True, detail=detail, detail_rect=detail_rect)
 
 
 class SaveSignals(QObject):

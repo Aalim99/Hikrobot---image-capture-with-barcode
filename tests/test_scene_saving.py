@@ -5,7 +5,7 @@ import cv2
 import numpy as np
 
 from board_geometry import BoardBox
-from board_tracker import Scene, SceneBoard
+from board_tracker import Scene, SceneBoard, with_buffer
 from capture_session import save_scene_capture
 from synthetic_boards import cut_scene
 
@@ -38,7 +38,7 @@ def test_panel_mode_makes_a_panel_folder_with_a_subfolder_per_board(tmp_path):
                             "1234T56T7654321-000626_attempt_1_labeled.jpg",
                             "1234T56T7654321-000626_attempt_1_boards.txt"])
     crop = _read(folder / "02_12349521" / "12349521_attempt_1.jpg")
-    assert abs(crop.shape[1] - truth[1]["size"][0] * 1.06) < 6 and abs(crop.shape[0] - truth[1]["size"][1] * 1.06) < 6
+    assert abs(crop.shape[1] - truth[1]["size"][0]) < 3 and abs(crop.shape[0] - truth[1]["size"][1]) < 3
     assert _read(folder / "1234T56T7654321-000626_attempt_1_full.jpg").shape[:2] == image.shape[:2]
 
     listing = (folder / "1234T56T7654321-000626_attempt_1_boards.txt").read_text().splitlines()
@@ -101,3 +101,18 @@ def test_png_format_applies_to_every_file(tmp_path):
     save_scene_capture(str(tmp_path), _scene(truth, panel="P3"), image, panel_mode=True, image_format="png")
     assert (tmp_path / "P3" / "P3_attempt_1_full.png").exists()
     assert (tmp_path / "P3" / "01_12349520" / "12349520_attempt_1.png").exists()
+
+
+def test_the_outline_buffer_is_in_the_crop_on_every_side(tmp_path):
+    image, truth = cut_scene(SNS, size=(1800, 900), cols=3, angles=[0, 0, 0])
+    w, h = truth[0]["size"]
+    border = 0.10 * min(w, h)
+    saved = save_scene_capture(str(tmp_path), with_buffer(_scene(truth, panel="P1"), 0.10), image, panel_mode=True)
+
+    crop = _read(saved.folder / "01_12349520" / "12349520_attempt_1.jpg")
+    assert abs(crop.shape[1] - (w + 2 * border)) < 3 and abs(crop.shape[0] - (h + 2 * border)) < 3
+    # the border is background (white table) all round, and the board itself is inside it
+    edge = int(border * 0.6)
+    for strip in (crop[:edge], crop[-edge:], crop[:, :edge], crop[:, -edge:]):
+        assert strip.mean() > 200
+    assert crop[int(border) + 5: -int(border) - 5, int(border) + 5: -int(border) - 5].mean() < 200

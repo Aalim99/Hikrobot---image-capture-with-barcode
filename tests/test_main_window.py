@@ -28,6 +28,12 @@ SIZE = (2000, 1400)
 BLANK = np.full((SIZE[1], SIZE[0], 3), 245, np.uint8)
 
 
+def buffered(size, fraction=0.10):
+    """A board's (w, h) with the profile's outline buffer on every side."""
+    border = 2 * fraction * min(size)
+    return size[0] + border, size[1] + border
+
+
 def pump(ms):
     loop = QEventLoop()
     QTimer.singleShot(ms, loop.quit)
@@ -239,7 +245,8 @@ def test_cut_boards_get_their_own_folders_with_crops_and_a_batch_folder(cut_rig)
 
     for sn, t in zip(SIX, truth):
         crop = cv2.imdecode(np.fromfile(str(cut_rig.captures / sn / f"{sn}_attempt_1.jpg"), np.uint8), cv2.IMREAD_COLOR)
-        assert abs(crop.shape[0] - t["size"][1] * 1.06) < 25 and abs(crop.shape[1] - t["size"][0] * 1.06) < 25
+        w, h = buffered(t["size"])
+        assert abs(crop.shape[0] - h) < 25 and abs(crop.shape[1] - w) < 25
     batch = cut_rig.captures / f"BATCH_{SIX[0]}"
     assert (batch / f"BATCH_{SIX[0]}_attempt_1_labeled.jpg").exists()
     assert (batch / f"BATCH_{SIX[0]}_attempt_1_full.jpg").exists()
@@ -251,7 +258,9 @@ def test_capturing_cut_boards_teaches_the_profile_the_board_size(cut_rig):
     cut_rig.arm()
     assert wait_until(lambda: cut_rig.win.session_count == 1)
     geometry = cut_rig.win.profile.geometry
-    assert geometry and abs(geometry["w"] - truth[0]["size"][1]) < 15 or abs(geometry["h"] - truth[0]["size"][1]) < 15
+    # the board's real size, not the buffered outline (else it would grow with every capture)
+    assert geometry is not None
+    assert sorted((geometry["w"], geometry["h"])) == pytest.approx(sorted(truth[0]["size"]), abs=15)
     stored = ProfileStore.load(cut_rig.tmp_path / "profiles.json").get("Cut product")
     assert stored.geometry is not None and stored.geometry["samples"] >= 6
 
@@ -270,7 +279,7 @@ def test_after_learning_a_panel_of_the_same_product_gets_crops_too(cut_rig):
     assert wait_until(lambda: cut_rig.win.session_count == 2)
     crop_path = cut_rig.captures / "PANEL-LEARNED" / f"01_{others[0]}" / f"{others[0]}_attempt_1.jpg"
     crop = cv2.imdecode(np.fromfile(str(crop_path), np.uint8), cv2.IMREAD_COLOR)
-    assert abs(crop.shape[0] - truth[0]["size"][1] * 1.06) < 40
+    assert abs(crop.shape[0] - buffered(truth[0]["size"])[1]) < 40
 
 
 def test_an_unread_board_is_marked_alerts_and_waits_for_the_operator(cut_rig):
@@ -296,6 +305,76 @@ def test_an_unread_board_is_marked_alerts_and_waits_for_the_operator(cut_rig):
     assert (cut_rig.captures / SIX[2] / f"{SIX[2]}_attempt_1.jpg").exists()
     listing = (cut_rig.captures / f"BATCH_{SIX[0]}" / f"BATCH_{SIX[0]}_attempt_1_boards.txt").read_text()
     assert f"3\t{SIX[2]}\tmanual" in listing
+
+
+def test_the_outline_shown_includes_the_buffer_and_clicking_the_buffer_opens_the_board(cut_rig):
+    image, truth = cut_scene(SIX, size=SIZE, unreadable=(SIX[1],), angles=[0] * 6)
+    cut_rig.show(image)
+    win = cut_rig.win
+    assert wait_until(lambda: len(win._scene.boards) == 6 and sum(b.sn is not None for b in win._scene.boards) == 5)
+    board = next(b for b in win._scene.boards if b.source == "none")
+    t = next(t for t in truth if t["sn"] == SIX[1])
+    assert sorted(board.box.size) == pytest.approx(sorted(buffered(t["size"])), abs=15)
+
+    # a click in the buffer just outside the board's real edge still picks it
+    x = t["center"][0] + t["size"][0] / 2 + 0.6 * 0.10 * min(t["size"])
+    FakeDialog.answers = [None]
+    QTest.mouseClick(win.view, Qt.LeftButton, Qt.NoModifier, cut_rig.pos(x, t["center"][1]))
+    assert FakeDialog.asked == [f"Board {board.number}"]
+
+
+def test_the_buffer_is_set_per_product(cut_rig):
+    image, truth = cut_scene(SIX, size=SIZE, angles=[0] * 6)
+    cut_rig.show(image)
+    win = cut_rig.win
+    assert wait_until(lambda: len(win._scene.boards) == 6 and all(b.box is not None for b in win._scene.boards))
+    win.profile.outline_buffer = 0.0
+    win._profile_changed()
+    assert wait_until(lambda: len(win._scene.boards) == 6 and all(b.box is not None for b in win._scene.boards))
+    assert sorted(win._scene.boards[0].box.size) == pytest.approx(sorted(truth[0]["size"]), abs=12)
+
+
+def test_zoom_buttons_and_a_sharp_cut_of_what_is_zoomed(cut_rig):
+    image, _ = cut_scene(SIX, size=SIZE, angles=[0] * 6)
+    cut_rig.show(image)
+    win = cut_rig.win
+    assert not win.zoom_fit_btn.isEnabled() and win.zoom_label.text() == "100%"
+    for _ in range(6):
+        win.zoom_in_btn.click()
+    assert win.view.zoom == pytest.approx(1.25 ** 6)
+    assert win.zoom_label.text() == f"{1.25 ** 6 * 100:.0f}%" and win.zoom_fit_btn.isEnabled()
+    assert win.worker._view is not None
+
+    # the worker now sends a full-resolution cut of the visible part with every frame
+    assert wait_until(lambda: win.view._detail is not None)
+    _image, rgb, (left, top, width, height) = win.view._detail
+    area = win.worker._view
+    assert left <= area.rect[0] and top <= area.rect[1]
+    assert left + width >= area.rect[0] + area.rect[2] - 1 and top + height >= area.rect[1] + area.rect[3] - 1
+    # sharper than the 1600 px preview: closer to one sensor pixel per screen pixel
+    assert rgb.shape[1] / width > 1600 / SIZE[0]
+
+    win.zoom_out_btn.click()
+    assert win.view.zoom == pytest.approx(1.25 ** 5)
+    win.zoom_fit_btn.click()
+    assert win.view.zoom == 1.0 and win.worker._view is None and win.view._detail is None
+    assert wait_until(lambda: win._result_times and win.view._detail is None)
+
+
+def test_an_unread_board_can_be_clicked_while_zoomed_in(cut_rig):
+    image, truth = cut_scene(SIX, size=SIZE, unreadable=(SIX[4],), angles=[0] * 6)
+    cut_rig.show(image)
+    win = cut_rig.win
+    assert wait_until(lambda: len(win._scene.boards) == 6 and sum(b.sn is not None for b in win._scene.boards) == 5)
+    board = next(b for b in win._scene.boards if b.source == "none")
+    # zoom in on that board with the wheel-equivalent, then click its centre
+    centre = cut_rig.pos(*board.center)
+    win.view.zoom_by(3.0, (centre.x(), centre.y()))
+    assert win.view.zoom == pytest.approx(3.0)
+    FakeDialog.answers = ["TYPED-ZOOM"]
+    QTest.mouseClick(win.view, Qt.LeftButton, Qt.NoModifier, cut_rig.pos(*board.center))
+    assert FakeDialog.asked == [f"Board {board.number}"]
+    assert next(b for b in win._scene.boards if b.number == board.number).sn == "TYPED-ZOOM"
 
 
 def test_the_boards_list_also_opens_the_entry(cut_rig):

@@ -28,6 +28,8 @@ serial number. A whole panel or a batch of cut boards is handled at once:
 
 ![Cut boards: outlines found, board 3 not read, red alert](docs/cut-boards.png)
 
+![Zoomed in on board 3's label: full-resolution detail](docs/zoom.png)
+
 <details><summary>Product profiles and settings</summary>
 
 ![Product profiles](docs/profiles.png)
@@ -94,6 +96,7 @@ edits them:
 | Panel pattern | Optional rule for the panel code. Empty = any 2D code that is not on a board |
 | Boards in view | How many boards to expect (0 = however many are there). A different count raises the alert |
 | Background difference | For cut boards: how different a board must look from the table. Raise it if shadows become "boards", lower it if a board is missed |
+| Outline buffer | Extra space round every board outline, on each side, as a % of the board's shorter side (default 10%). The outline on screen **is** the crop that gets saved, so raise it until the whole board, connector included, sits inside the outline |
 
 A label usually has several codes. On a typical memory-module label, for example, there are the SN
 (`12349524`), the UPN, the customer part number and `7654321`. With 1D + `^\d{8}$`, only
@@ -127,6 +130,11 @@ but get no crop (their subfolder stays empty and the log says why).
 **Numbering.** Rows from the top, left to right within a row: the board nearest the top
 left is 1.
 
+**Outline buffer.** The outline drawn on screen is the board's edge plus the profile's
+*Outline buffer* all round, and it is exactly what is cropped and saved, so what you see
+is what you get. The buffer is only added for display and saving: the board size the app
+learns is the real board, so it does not grow from one capture to the next.
+
 **Across scans.** One scan rarely reads every label. Reads add up per board (an SN
 counts once it has been read *Identical reads required* times), so a board read in one
 scan and missed in the next is not lost.
@@ -143,6 +151,7 @@ python main.py          (or double-click run.bat)
 | **START / STOP** (F2) | Arms / disarms auto-capture. While stopped nothing is saved, but reading continues on screen |
 | **Edit area** (F3) | Draw or adjust the scan area: drag on empty space to draw, drag inside to move, drag a handle to resize; Enter = done, Esc = cancel, **Clear box** = scan the whole picture |
 | Click a board | Type or scan its SN (a handheld scanner works like a keyboard). Typed SNs are shown amber and marked `manual` in the files |
+| **Zoom**: mouse wheel, **− / + / Fit** above the picture, or `+` `-` `0` keys | Zooms about the mouse. Drag to move the zoomed picture (right-drag also works while editing the scan area); double-click or `0` = whole frame. Zoomed in, the picture comes straight from the full-resolution frame, so you see the real sensor pixels: good for checking focus and labels. Clicking boards and editing the scan area work while zoomed |
 | **Enter panel code** / red panel chip | Type or scan the panel code when it cannot be read |
 | **Capture anyway** | Save what is in view now, even with unread boards (saved as `NOT_READ`) |
 | **Single board, typed** + **Capture now** | For one board whose label cannot be read at all |
@@ -295,7 +304,7 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
-The suite (301 tests) needs no hardware and no display. Board finding, numbering, rules,
+The suite (334 tests) needs no hardware and no display. Board finding, numbering, rules,
 tracking, the capture logic and saving run on synthetic boards drawn by
 `synthetic_boards.py`; the window is driven end to end with a stage camera. The Hikrobot
 layer is tested against `tests/fake_mvimport/`, a stand-in that copies the real

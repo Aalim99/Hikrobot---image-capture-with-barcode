@@ -26,7 +26,7 @@ import board_geometry
 import config as config_module
 import roi as roi_mod
 from barcode_scanner import BACKEND_NAME
-from board_tracker import BoardTracker, Scene, SceneBoard
+from board_tracker import BoardTracker, Scene, SceneBoard, with_buffer
 from capture_engine import CaptureEngine
 from capture_session import sanitize_sn
 from hik_camera import CameraSettings
@@ -146,6 +146,8 @@ class MainWindow(QMainWindow):
 
         self.worker = VisionWorker(camera, self.profile, self)
         self.worker.resultReady.connect(self._on_result)
+        self.view.viewChanged.connect(lambda area: self.worker.set_view(area))
+        self._on_zoom(self.view.zoom)
         self.worker.start()
 
         self.timer = QTimer(self)
@@ -258,6 +260,18 @@ class MainWindow(QMainWindow):
         self.warn_label.hide()
         bar.addWidget(self.warn_label)
         bar.addStretch()
+        zoom_tip = "Mouse wheel = zoom, drag = move the picture, double-click or 0 = whole frame"
+        self.zoom_out_btn = _button("−", "tool", lambda: self.view.zoom_out())
+        self.zoom_label = QLabel("100%")
+        self.zoom_label.setObjectName("hint")
+        self.zoom_label.setAlignment(Qt.AlignCenter)
+        self.zoom_label.setMinimumWidth(46)
+        self.zoom_in_btn = _button("+", "tool", lambda: self.view.zoom_in())
+        self.zoom_fit_btn = _button("Fit", "tool", lambda: self.view.fit())
+        for widget in (self.zoom_out_btn, self.zoom_label, self.zoom_in_btn, self.zoom_fit_btn):
+            widget.setToolTip(zoom_tip)
+            bar.addWidget(widget)
+        bar.addSpacing(16)
         decoder = QLabel(f"barcode decoder: {BACKEND_NAME}")
         decoder.setObjectName("hint")
         bar.addWidget(decoder)
@@ -286,6 +300,7 @@ class MainWindow(QMainWindow):
         self.view.editFinished.connect(self._finish_edit)
         self.view.frameClicked.connect(self._on_frame_clicked)
         self.view.panelClicked.connect(self._edit_panel)
+        self.view.zoomChanged.connect(self._on_zoom)
         layout.addWidget(self.view, 1)
         return card
 
@@ -649,7 +664,8 @@ class MainWindow(QMainWindow):
     # ---------- the loop ----------
 
     def _refresh_scene(self, now, raw_detected=True, unreadable=False):
-        self._scene = self.tracker.scene(self.profile.panel_enabled, self.profile.expected_boards)
+        self._scene = with_buffer(self.tracker.scene(self.profile.panel_enabled, self.profile.expected_boards),
+                                  self.profile.outline_buffer)
         self.view.set_scene(self._scene, self.profile.panel_enabled)
         self._render_boards()
         self.engine.observe(now, self._scene, raw_detected, unreadable)
@@ -659,6 +675,7 @@ class MainWindow(QMainWindow):
         self._have_frame = True
         self._result_times.append(now)
         self.view.show_frame(result.preview, *result.frame_size)
+        self.view.show_detail(result.detail, result.detail_rect)
         if result.generation != self.worker.generation or not result.scanned:
             return   # scanned under settings that have since changed (old scan area / profile)
         scan = result.scan
@@ -786,12 +803,25 @@ class MainWindow(QMainWindow):
 
     # ---------- operator input for unread codes ----------
 
+    def _on_zoom(self, zoom):
+        self.zoom_label.setText(f"{zoom * 100:.0f}%")
+        self.zoom_fit_btn.setEnabled(zoom > 1.0 + 1e-6)
+
     def _on_frame_clicked(self, x, y):
         if self._editing or self._dialog_open:
             return
-        track_id = self.tracker.track_at((x, y))
+        track_id = self._board_at((x, y))
         if track_id is not None:
             self._edit_board(track_id)
+
+    def _board_at(self, point):
+        """The board the operator clicked: inside its outline as drawn (buffer
+        included; where buffers of neighbouring boards overlap, the nearest
+        board's centre wins), else the tracker's nearest board."""
+        inside = [b for b in self._scene.boards if b.box is not None and b.box.contains(point)]
+        if inside:
+            return min(inside, key=lambda b: (b.center[0] - point[0]) ** 2 + (b.center[1] - point[1]) ** 2).track_id
+        return self.tracker.track_at(point)
 
     def _edit_board(self, track_id):
         if self._editing or self._dialog_open:

@@ -91,6 +91,7 @@ QPushButton[variant="start"]:hover {{ background: #3ddc79; }}
 QPushButton[variant="stop"] {{ background: {C['err']}; border-color: {C['err']}; color: white; font-size: 12pt; padding: 11px 30px; }}
 QPushButton[variant="stop"]:hover {{ background: #f26a6a; }}
 QPushButton[variant="stop"]:disabled, QPushButton[variant="start"]:disabled {{ background: {C['panel_alt']}; border-color: {C['panel_alt']}; color: {C['dim']}; }}
+QPushButton[variant="tool"] {{ padding: 3px 11px; border-radius: 7px; font-size: 10pt; min-width: 14px; }}
 QPushButton[variant="editing"] {{ background: {C['warn']}; border-color: {C['warn']}; color: #2a1c00; }}
 QPushButton[variant="editing"]:hover {{ background: #ffbb4d; }}
 

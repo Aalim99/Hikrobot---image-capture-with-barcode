@@ -58,6 +58,16 @@ class BoardBox:
         return BoardBox((self.center[0] * factor, self.center[1] * factor),
                         (self.size[0] * factor, self.size[1] * factor), self.axis, self.source)
 
+    def padded(self, fraction: float) -> "BoardBox":
+        """The box grown by `fraction` of its shorter side on every side.
+
+        An even border all round, so a long board gets the same margin at its
+        ends as along its edges."""
+        if fraction <= 0:
+            return self
+        grow = 2 * fraction * min(self.size)
+        return BoardBox(self.center, (self.size[0] + grow, self.size[1] + grow), self.axis, self.source)
+
     def moved(self, dx: float, dy: float) -> "BoardBox":
         return BoardBox((self.center[0] + dx, self.center[1] + dy), self.size, self.axis, self.source)
 
@@ -104,11 +114,14 @@ def code_length(det) -> float:
 
 # ---------- crops ----------
 
-def crop_board(image, box: BoardBox, margin: float = 0.03):
+def crop_board(image, box: BoardBox, margin: float = 0.0):
     """Upright full-resolution crop of a rotated box.
 
     Rotates by the smallest angle that makes the box axis-aligned (never more
-    than 45 degrees), so a board photographed straight stays as it is.
+    than 45 degrees), so a board photographed straight stays as it is. Any
+    part of the box outside the picture comes out white. The board's buffer
+    (BoardBox.padded) is normally already in `box`; `margin` adds a share of
+    each side on top.
     """
     w, h = box.size
     axis = box.axis

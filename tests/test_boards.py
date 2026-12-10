@@ -15,7 +15,7 @@ from barcode_scanner import Detection, scan_frame
 from board_geometry import BoardBox
 from board_layout import BoardObs, PanelScan, build_scan, reading_order
 from board_rules import classify, is_2d
-from board_tracker import BoardTracker
+from board_tracker import BoardTracker, with_buffer
 from frame import Frame
 from profiles import Profile
 from synthetic_boards import cut_scene, panel_scene
@@ -360,3 +360,27 @@ def test_a_code_of_the_wrong_type_is_never_the_sn_even_if_its_text_matches():
     result = classify([_det("SN123456"), _det("SN123457", "DataMatrix")],
                       Profile(board_code="2d", sn_pattern=r"^SN\d{6}$", panel_enabled=False))
     assert [d.text for d in result.sn] == ["SN123457"]
+
+
+def test_padded_box_grows_evenly_by_the_shorter_side():
+    box = BoardBox((100.0, 200.0), (300.0, 100.0), 0.3, "learned")
+    grown = box.padded(0.1)
+    assert grown.size == pytest.approx((320.0, 120.0))
+    assert grown.center == box.center and grown.axis == box.axis and grown.source == "learned"
+    assert box.padded(0) is box and box.padded(-1) is box
+
+
+def test_buffer_changes_only_the_boxes_not_the_reads():
+    tracker = BoardTracker(stable_reads=1)
+    image, truth = cut_scene(SNS[:3], size=(1500, 700), cols=3)
+    tracker.update(0.0, build_scan(decode(image), Profile(panel_enabled=False),
+                                   [BoardBox(t["center"], t["size"], math.radians(-t["angle"])) for t in truth],
+                                   (1500, 700)))
+    scene = tracker.scene()
+    buffered = with_buffer(scene, 0.2)
+    assert buffered.key == scene.key and buffered.complete == scene.complete
+    assert [b.sn for b in buffered.boards] == [b.sn for b in scene.boards]
+    for raw, grown in zip(scene.boards, buffered.boards):
+        border = 0.2 * min(raw.box.size)
+        assert grown.box.size == pytest.approx((raw.box.size[0] + 2 * border, raw.box.size[1] + 2 * border))
+    assert with_buffer(scene, 0) is scene

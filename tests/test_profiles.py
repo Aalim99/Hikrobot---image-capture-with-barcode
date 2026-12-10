@@ -70,3 +70,12 @@ def test_file_is_plain_json(tmp_path):
     ProfileStore.load(path)
     data = json.loads(path.read_text())
     assert set(data) == {"active", "profiles"} and data["profiles"][0]["sn_pattern"] == r"^\d{8}$"
+
+
+def test_outline_buffer_defaults_for_old_files_and_is_kept_in_range():
+    assert Profile.from_dict({"name": "old"}).outline_buffer == 0.10
+    assert Profile.from_dict({"outline_buffer": 0.25}).outline_buffer == 0.25
+    assert Profile.from_dict({"outline_buffer": 7}).outline_buffer == 0.5
+    assert Profile.from_dict({"outline_buffer": -1}).outline_buffer == 0.0
+    assert Profile.from_dict({"outline_buffer": "wide"}).outline_buffer == 0.10
+    assert Profile.from_dict({"outline_buffer": float("nan")}).outline_buffer == 0.10

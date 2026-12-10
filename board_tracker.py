@@ -14,7 +14,7 @@ position), so reads add up instead of flickering:
 scene() summarises the current state for the capture engine and the UI.
 """
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -46,6 +46,18 @@ class Scene:
     @property
     def empty(self) -> bool:
         return not self.boards
+
+
+def with_buffer(scene: Scene, fraction: float) -> Scene:
+    """The scene with every board box grown by the product's outline buffer.
+
+    Applied once to what the operator sees, so the outline on screen, the
+    click target, the labeled picture and the saved crop are the same box.
+    The tracker and the learned geometry keep the boards' real edges."""
+    if scene is None or fraction <= 0:
+        return scene
+    boards = tuple(replace(b, box=b.box.padded(fraction)) if b.box is not None else b for b in scene.boards)
+    return replace(scene, boards=boards)
 
 
 class _Track:

@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from profiles import Profile
+from profiles import MAX_OUTLINE_BUFFER, Profile
 from ui.theme import C
 
 
@@ -33,7 +33,7 @@ class ProfileDialog(QDialog):
     def __init__(self, parent, store):
         super().__init__(parent)
         self.setWindowTitle("Product profiles")
-        self.setMinimumSize(900, 560)
+        self.setMinimumSize(900, 620)
         self._profiles = [copy.deepcopy(p) for p in store.profiles]
         self._active = store.active
         self._current = None
@@ -112,12 +112,21 @@ class ProfileDialog(QDialog):
         self.tolerance.setDecimals(0)
         self.tolerance.setFixedWidth(150)
         form.addRow("Background difference", self.tolerance)
+
+        self.buffer = QSpinBox()
+        self.buffer.setRange(0, int(MAX_OUTLINE_BUFFER * 100))
+        self.buffer.setSuffix(" %")
+        self.buffer.setFixedWidth(150)
+        self.buffer.setToolTip("Extra space round every board outline, on each side, as a share of the "
+                               "board's shorter side. The outline on screen and the saved crop include it.")
+        form.addRow("Outline buffer", self.buffer)
         right.addLayout(form)
 
         right.addWidget(_note("Panel OFF (boards already cut): every board's outline is found "
                               "automatically on the plain background. 'Background difference' is how "
                               "different a board must look from the background; raise it if shadows are "
-                              "picked up as boards, lower it if a board is missed."))
+                              "picked up as boards, lower it if a board is missed. 'Outline buffer' "
+                              "adds space round every outline so the crop holds the whole board."))
         geo_row = QHBoxLayout()
         self.geometry_label = QLabel("")
         self.geometry_label.setWordWrap(True)
@@ -151,10 +160,14 @@ class ProfileDialog(QDialog):
         self.panel.toggled.connect(self._changed)
         self.expected.valueChanged.connect(self._changed)
         self.tolerance.valueChanged.connect(self._changed)
+        self.buffer.valueChanged.connect(self._changed)
 
         self._refresh_list()
         names = [p.name for p in self._profiles]
         self.list.setCurrentRow(names.index(self._active) if self._active in names else 0)
+        # _refresh_list already made row 0 current while loading, so when the
+        # active profile is the first one no row change fires: fill the form here
+        self._select(self.list.currentRow())
 
     # ---- list handling ----
 
@@ -180,6 +193,7 @@ class ProfileDialog(QDialog):
         self.panel_pattern.setText(p.panel_pattern)
         self.expected.setValue(p.expected_boards)
         self.tolerance.setValue(p.background_tolerance)
+        self.buffer.setValue(int(round(p.outline_buffer * 100)))
         self._loading = False
         self._changed()
 
@@ -230,6 +244,7 @@ class ProfileDialog(QDialog):
         p.panel_pattern = self.panel_pattern.text().strip()
         p.expected_boards = self.expected.value()
         p.background_tolerance = float(self.tolerance.value())
+        p.outline_buffer = self.buffer.value() / 100.0
         self.panel_pattern.setEnabled(p.panel_enabled)
         item = self.list.currentItem()
         if item is not None and p.name:

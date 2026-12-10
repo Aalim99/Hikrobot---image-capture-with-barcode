@@ -14,14 +14,22 @@ number and SN (green read, amber typed, red not read). Clicking a board
 emits frameClicked with the point in frame pixels, and clicking the "panel
 code not read" chip emits panelClicked, so the window can ask the operator
 to type what the camera could not read.
+
+Zoom (viewport.py): mouse wheel zooms about the cursor, dragging moves the
+picture (left button when not editing, right/middle button always), double
+click or 0 goes back to the whole frame, + / - step. All mapping goes
+through _image_rect(), so outlines, the scan area and clicks follow the
+zoom. The preview is only ~1600 px, so while zoomed in the window asks the
+vision worker for a sharp cut of the visible part (viewChanged) and draws it
+on top (show_detail): zooming shows real sensor pixels, not a blur.
 """
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFontMetricsF, QImage, QPainter, QPainterPath, QPen, QPolygonF
 from PySide6.QtWidgets import QWidget
 
 import roi as roi_mod
-from imaging import fit_letterbox
 from ui.theme import C, mono, qcolor, sans
+from viewport import STEP, Viewport
 
 HANDLE_PX = 11          # drawn size of a resize handle
 GRAB_PX = 12            # how close the mouse must be to grab an edge/corner
@@ -45,6 +53,8 @@ class VideoView(QWidget):
     editFinished = Signal(bool)   # Enter (True = keep) or Esc (False = discard)
     frameClicked = Signal(float, float)   # a click on the picture, in frame pixels (not while editing)
     panelClicked = Signal()               # the "panel code not read" chip was clicked
+    zoomChanged = Signal(float)           # 1.0 = whole frame
+    viewChanged = Signal(object)          # viewport.VisibleArea while zoomed in, None at fit
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -70,6 +80,12 @@ class VideoView(QWidget):
         self._show_codes = True        # draw every decoded code (the window turns this off)
         self._panel_chip = None        # screen rect of the clickable panel chip
 
+        self._view = Viewport()
+        self._detail = None            # sharp cut of the visible part while zoomed: (QImage, buffer, frame rect)
+        self._press = None             # left press outside edit mode: becomes a click or a pan
+        self._pan = None               # (last position, start position) while dragging the picture
+        self._pan_moved = False
+
     # ---------- feeding the view ----------
 
     def show_frame(self, rgb, frame_width, frame_height):
@@ -77,13 +93,27 @@ class VideoView(QWidget):
         h, w = rgb.shape[:2]
         self._buffer = rgb
         self._image = QImage(rgb.data, w, h, rgb.strides[0], QImage.Format_RGB888)
+        resized = self._frame_size != (frame_width, frame_height)
         self._frame_size = (frame_width, frame_height)
         self._offline = None
+        if resized and self._view.zoomed:     # another camera / resolution: start from the whole frame
+            self.fit()
+        self.update()
+
+    def show_detail(self, rgb, frame_rect):
+        """A full-resolution cut of `frame_rect` (frame pixels) to draw over the
+        preview while zoomed in; None clears it."""
+        if rgb is None or frame_rect is None:
+            self._detail = None
+        else:
+            h, w = rgb.shape[:2]
+            self._detail = (QImage(rgb.data, w, h, rgb.strides[0], QImage.Format_RGB888), rgb, tuple(frame_rect))
         self.update()
 
     def show_offline(self, title, detail):
         self._image = None
         self._buffer = None
+        self._detail = None
         self._offline = (title, detail)
         self.update()
 
@@ -138,14 +168,67 @@ class VideoView(QWidget):
         self.update()
         self.editChanged.emit()
 
+    # ---------- zoom ----------
+
+    @property
+    def zoom(self) -> float:
+        return self._view.zoom
+
+    def _sizes(self):
+        return (*self._frame_size, self.width(), self.height())
+
+    def zoom_by(self, factor, point=None):
+        """Zoom in (factor > 1) or out about `point` (widget coords; default the middle)."""
+        if self._frame_size[0] <= 0:
+            return
+        if point is None:
+            point = (self.width() / 2.0, self.height() / 2.0)
+        if self._view.zoom_at(factor, point, *self._sizes()):
+            self._view_changed()
+
+    def zoom_in(self):
+        self.zoom_by(STEP)
+
+    def zoom_out(self):
+        self.zoom_by(1.0 / STEP)
+
+    def fit(self):
+        """Back to the whole frame."""
+        was = self._view.zoomed
+        self._view.reset()
+        self._detail = None
+        if was:
+            self._view_changed()
+        self.update()
+
+    def visible_area(self):
+        return self._view.visible_area(*self._sizes()) if self._frame_size[0] > 0 else None
+
+    def _view_changed(self):
+        if not self._view.zoomed:
+            self._detail = None
+        self.update()
+        self.zoomChanged.emit(self._view.zoom)
+        self.viewChanged.emit(self.visible_area())
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self._view.zoomed and self._frame_size[0] > 0:
+            self._view.settle(*self._sizes())
+            self.viewChanged.emit(self.visible_area())
+
     # ---------- geometry ----------
 
     def _image_rect(self) -> QRectF:
+        """The whole frame on screen (larger than the widget while zoomed in)."""
         fw, fh = self._frame_size
         if fw <= 0 or fh <= 0:
             return QRectF()
-        dw, dh, ox, oy, _scale = fit_letterbox(fw, fh, self.width(), self.height())
-        return QRectF(ox, oy, dw, dh)
+        return QRectF(*self._view.image_rect(fw, fh, self.width(), self.height()))
+
+    def _visible_rect(self, rect=None) -> QRectF:
+        """The part of the picture that is on screen; labels are kept inside it."""
+        return (rect or self._image_rect()).intersected(QRectF(self.rect()))
 
     def _to_norm(self, pos):
         rect = self._image_rect()
@@ -188,19 +271,41 @@ class VideoView(QWidget):
                 return board
         return None
 
+    def _over_target(self, pos):
+        """A clickable board or the panel chip is under `pos`."""
+        if self._panel_chip is not None and self._panel_chip.contains(pos):
+            return True
+        return self._board_under(self._frame_point(pos)) is not None
+
+    def _hover_cursor(self, pos):
+        if self._editing:
+            return
+        if self._over_target(pos):
+            self.setCursor(Qt.PointingHandCursor)
+        elif self._view.zoomed:
+            self.setCursor(Qt.OpenHandCursor)
+        else:
+            self.unsetCursor()
+
     def mousePressEvent(self, event):
+        pos = event.position()
+        if event.button() in (Qt.RightButton, Qt.MiddleButton) and self._image is not None:
+            self._pan = (pos, pos)            # the picture can be moved in any mode
+            self._pan_moved = False
+            return
         if not self._editing:
             if event.button() == Qt.LeftButton and self._image is not None:
-                if self._panel_chip is not None and self._panel_chip.contains(event.position()):
+                if self._panel_chip is not None and self._panel_chip.contains(pos):
                     self.panelClicked.emit()
                     return
-                point = self._frame_point(event.position())
-                if point is not None:
-                    self.frameClicked.emit(*point)
+                # a click (board) or, when zoomed in, a drag that moves the picture
+                self._press = pos
+                self._pan = (pos, pos) if self._view.zoomed else None
+                self._pan_moved = False
             return
         if event.button() != Qt.LeftButton:
             return
-        point = self._to_norm(event.position())
+        point = self._to_norm(pos)
         if point is None:
             return
         self.setFocus()
@@ -209,15 +314,26 @@ class VideoView(QWidget):
         self._drag_moved = False
 
     def mouseMoveEvent(self, event):
-        if not self._editing:
-            over_chip = self._panel_chip is not None and self._panel_chip.contains(event.position())
-            board = self._board_under(self._frame_point(event.position()))
-            if over_chip or board is not None:
-                self.setCursor(Qt.PointingHandCursor)
-            else:
-                self.unsetCursor()
+        pos = event.position()
+        if self._pan is not None:
+            last, start = self._pan
+            if not self._pan_moved and max(abs(pos.x() - start.x()), abs(pos.y() - start.y())) < MIN_DRAG_PX:
+                return
+            self._pan_moved = True
+            self.setCursor(Qt.ClosedHandCursor)
+            if self._view.pan(pos.x() - last.x(), pos.y() - last.y(), *self._sizes()):
+                self._view_changed()
+            self._pan = (pos, start)
             return
-        point = self._to_norm(event.position())
+        if not self._editing:
+            if self._press is not None:
+                # not zoomed: a drag moves nothing, but it is not a click either
+                if max(abs(pos.x() - self._press.x()), abs(pos.y() - self._press.y())) >= MIN_DRAG_PX:
+                    self._pan_moved = True
+                return
+            self._hover_cursor(pos)
+            return
+        point = self._to_norm(pos)
         if point is None:
             return
         if self._drag is None:
@@ -239,6 +355,19 @@ class VideoView(QWidget):
         self.update()
 
     def mouseReleaseEvent(self, event):
+        if self._pan is not None or self._press is not None:
+            click = self._press if event.button() == Qt.LeftButton and not self._pan_moved else None
+            self._pan = self._press = None
+            self._pan_moved = False
+            if self._editing:
+                self.setCursor(CURSORS["draw"])
+            else:
+                self._hover_cursor(event.position())
+            if click is not None and not self._editing:
+                point = self._frame_point(click)
+                if point is not None:
+                    self.frameClicked.emit(*point)
+            return
         if self._drag is None:
             return
         moved = self._drag_moved
@@ -248,11 +377,38 @@ class VideoView(QWidget):
             self.update()
             self.editChanged.emit()
 
+    def mouseDoubleClickEvent(self, event):
+        # double click on the picture (not on a board) = back to the whole frame
+        if (not self._editing and event.button() == Qt.LeftButton and self._view.zoomed
+                and not self._over_target(event.position())):
+            self._press = self._pan = None
+            self.fit()
+            self._hover_cursor(event.position())
+            return
+        super().mouseDoubleClickEvent(event)
+
+    def wheelEvent(self, event):
+        steps = event.angleDelta().y() / 120.0
+        if self._image is None or steps == 0:
+            event.ignore()
+            return
+        pos = event.position()
+        self.zoom_by(STEP ** steps, (pos.x(), pos.y()))
+        self._hover_cursor(pos)
+        event.accept()
+
     def keyPressEvent(self, event):
-        if self._editing and event.key() in (Qt.Key_Return, Qt.Key_Enter):
+        key = event.key()
+        if self._editing and key in (Qt.Key_Return, Qt.Key_Enter):
             self.editFinished.emit(True)
-        elif self._editing and event.key() == Qt.Key_Escape:
+        elif self._editing and key == Qt.Key_Escape:
             self.editFinished.emit(False)
+        elif key in (Qt.Key_Plus, Qt.Key_Equal):
+            self.zoom_in()
+        elif key == Qt.Key_Minus:
+            self.zoom_out()
+        elif key == Qt.Key_0:
+            self.fit()
         else:
             super().keyPressEvent(event)
 
@@ -272,7 +428,11 @@ class VideoView(QWidget):
             return
 
         rect = self._image_rect()
-        painter.drawImage(rect, self._image)
+        fw, fh = self._frame_size
+        self._paint_image(painter, rect, self._image, (0, 0, fw, fh))
+        if self._detail is not None and self._view.zoomed:
+            image, _buffer, frame_rect = self._detail
+            self._paint_image(painter, rect, image, frame_rect)
 
         box = self._work if self._editing else self._roi
         if box is not None:
@@ -282,6 +442,30 @@ class VideoView(QWidget):
             self._paint_boards(painter, rect)
         self._paint_detections(painter, rect)
         self._paint_banner(painter, rect)
+        self._paint_zoom(painter, rect)
+
+    def _paint_image(self, painter, rect, image, frame_rect):
+        """Draw `image` (covering `frame_rect` of the frame) - only the part on screen."""
+        target = self._frame_to_screen(frame_rect, rect)
+        visible = target.intersected(QRectF(self.rect()))
+        if visible.isEmpty() or target.width() <= 0 or target.height() <= 0:
+            return
+        sx = image.width() / target.width()
+        sy = image.height() / target.height()
+        source = QRectF((visible.left() - target.left()) * sx, (visible.top() - target.top()) * sy,
+                        visible.width() * sx, visible.height() * sy)
+        # magnified a lot: show crisp pixels (focus checking), not a smeared blur
+        painter.setRenderHint(QPainter.SmoothPixmapTransform, sx > 0.5)
+        painter.drawImage(visible, image, source)
+        painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
+
+    def _paint_zoom(self, painter, rect):
+        if not self._view.zoomed:
+            return
+        visible = self._visible_rect(rect)
+        self._chip(painter, f"ZOOM {self._view.zoom * 100:.0f}%   ·   double-click or 0 = whole frame",
+                   visible.right() - 10, visible.bottom() - 10, "panel_hi", C["text"], above=True,
+                   right=True, bounds=visible, border=True)
 
     def _paint_placeholder(self, painter):
         title, detail = self._offline or ("STARTING…", "waiting for the first frame")
@@ -313,7 +497,7 @@ class VideoView(QWidget):
 
         label = "SCAN AREA · EDITING" if self._editing else "SCAN AREA"
         self._chip(painter, label, screen.left(), screen.top() - 6, colour, "#06121f" if not self._editing else "#2a1c00",
-                   above=True, bounds=rect)
+                   above=True, bounds=self._visible_rect(rect))
 
         if self._editing:
             self._paint_handles(painter, screen)
@@ -345,10 +529,13 @@ class VideoView(QWidget):
         fw, fh = self._frame_size
         if fw <= 0 or fh <= 0:
             return
+        visible = self._visible_rect(rect)
         for board in self._scene.boards:
             colour = BOARD_COLOURS.get(board.source, "err")
             if board.box is not None:
                 points = [self._to_screen(x, y, rect) for x, y in board.box.corners]
+                if not QPolygonF(points).boundingRect().intersects(visible):
+                    continue      # zoomed in elsewhere: no label floating over empty space
                 if board.source in ("none", "conflict"):
                     fill = QPainterPath()
                     fill.addPolygon(QPolygonF(points))
@@ -361,11 +548,16 @@ class VideoView(QWidget):
                 badge = QPointF(centre_x, top + 22)
             else:
                 centre = self._to_screen(*board.center, rect)
+                if not visible.adjusted(-20, -20, 20, 20).contains(centre):
+                    continue
                 painter.setBrush(Qt.NoBrush)
                 painter.setPen(QPen(qcolor(colour), 3))
                 painter.drawEllipse(centre, 16, 16)
                 badge = QPointF(centre.x(), centre.y() - 36)
             radius = 14
+            # a board partly off screen (zoomed in) keeps its number in view
+            badge = QPointF(min(max(badge.x(), visible.left() + radius + 4), visible.right() - radius - 4),
+                            min(max(badge.y(), visible.top() + radius + 4), visible.bottom() - radius - 30))
             painter.setPen(Qt.NoPen)
             painter.setBrush(qcolor(colour))
             painter.drawEllipse(badge, radius, radius)
@@ -380,26 +572,27 @@ class VideoView(QWidget):
             else:
                 text = "NOT READ - click"
             self._chip(painter, text, badge.x(), badge.y() + radius + 4, colour, BOARD_INK[colour],
-                       center=True, bounds=rect, font=mono(9, 700))
+                       center=True, bounds=visible, font=mono(9, 700))
 
         if self._scene.panel:
-            self._chip(painter, f"PANEL  {self._scene.panel}", rect.left() + 10, rect.top() + 10,
-                       "accent", BOARD_INK["accent"], bounds=rect, font=mono(11, 700))
+            self._chip(painter, f"PANEL  {self._scene.panel}", visible.left() + 10, visible.top() + 10,
+                       "accent", BOARD_INK["accent"], bounds=visible, font=mono(11, 700))
         elif self._panel_required and not self._scene.empty:
-            self._panel_chip = self._chip(painter, "PANEL CODE NOT READ - click to enter", rect.left() + 10,
-                                          rect.top() + 10, "err", "#ffffff", bounds=rect, font=sans(10, 800))
+            self._panel_chip = self._chip(painter, "PANEL CODE NOT READ - click to enter", visible.left() + 10,
+                                          visible.top() + 10, "err", "#ffffff", bounds=visible, font=sans(10, 800))
 
     def _paint_detections(self, painter, rect):
         fw, fh = self._frame_size
         if fw <= 0 or fh <= 0:
             return
+        visible = self._visible_rect(rect)
         for det in (self._detections if self._show_codes else ()):
             screen = self._frame_to_screen(det.rect, rect)
             painter.setBrush(Qt.NoBrush)
             painter.setPen(QPen(qcolor("ok"), 3))
             painter.drawRect(screen)
             self._chip(painter, det.text, screen.left(), screen.top() - 6, "ok", "#04210f",
-                       above=True, bounds=rect, font=mono(11, 700))
+                       above=True, bounds=visible, font=mono(11, 700))
 
         if self._unreadable is not None and not self._detections:
             screen = self._frame_to_screen(self._unreadable, rect)
@@ -408,30 +601,32 @@ class VideoView(QWidget):
             painter.setPen(pen)
             painter.drawRect(screen)
             self._chip(painter, "barcode too small or blurred", screen.left(), screen.bottom() + 6,
-                       "warn", "#2a1c00", above=False, bounds=rect)
+                       "warn", "#2a1c00", above=False, bounds=visible)
 
     def _paint_banner(self, painter, rect):
+        visible = self._visible_rect(rect)
         if self._editing:
             self._chip(painter, "Drag to draw the scan area  ·  drag the box to move  ·  drag a handle to resize"
                        "      Enter = done    Esc = cancel",
-                       rect.center().x(), rect.top() + 14, "panel_hi", C["text"], center=True, bounds=rect,
+                       visible.center().x(), visible.top() + 14, "panel_hi", C["text"], center=True, bounds=visible,
                        border=True)
-        elif self._roi is None and (self._scene is None or self._scene.empty):
+        elif self._roi is None and (self._scene is None or self._scene.empty) and not self._view.zoomed:
             self._chip(painter, "No scan area set  -  press  ✎ Edit area  and drag a box around the boards",
-                       rect.center().x(), rect.bottom() - 14, "panel_hi", C["text"], center=True,
-                       above=True, bounds=rect, border=True)
+                       visible.center().x(), visible.bottom() - 14, "panel_hi", C["text"], center=True,
+                       above=True, bounds=visible, border=True)
 
     def _chip(self, painter, text, x, y, fill, ink, above=False, center=False,
-              bounds=None, font=None, border=False):
+              bounds=None, font=None, border=False, right=False):
         """A small rounded label anchored at (x, y); kept inside `bounds`.
 
-        `fill` is a palette key, `ink` the text colour as a hex string."""
+        `fill` is a palette key, `ink` the text colour as a hex string.
+        center / right: x is the chip's middle / right edge instead of its left."""
         font = font or sans(9, 700)
         painter.setFont(font)
         metrics = QFontMetricsF(font)
         w = metrics.horizontalAdvance(text) + 18
         h = metrics.height() + 8
-        left = x - w / 2 if center else x
+        left = x - w / 2 if center else (x - w if right else x)
         top = y - h if above else y
         if bounds is not None:
             left = min(max(left, bounds.left() + 4), max(bounds.right() - w - 4, bounds.left() + 4))
