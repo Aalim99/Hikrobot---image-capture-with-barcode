@@ -50,3 +50,31 @@ def test_an_invalid_pattern_blocks_save(dialog):
     assert not dialog.save_btn.isEnabled()
     dialog.pattern.setText(r"^\d{8}$")
     assert dialog.save_btn.isEnabled()
+
+
+def test_the_learned_normal_picture_is_shown_and_can_be_forgotten(qapp, tmp_path):
+    import quality
+    from quality import Quality
+    learned = quality.learn([Quality(25.0, 80.0, 0.2)] * 8)
+    store = ProfileStore([Profile(name="Board A", quality_ref=learned), Profile(name="Board B")],
+                         "Board A", tmp_path / "profiles.json")
+    dialog = ProfileDialog(None, store)
+    try:
+        assert dialog.quality_label.text().startswith("Normal picture learned from 8 boards: sharpness 25.0")
+        dialog.forget_quality_btn.click()
+        assert "not learned yet (0 of 5 boards)" in dialog.quality_label.text()
+        assert not dialog.forget_quality_btn.isEnabled()
+        dialog.save_btn.click()
+        profiles, _ = dialog.result_profiles()
+        assert profiles[0].quality_ref is None
+        dialog.list.setCurrentRow(1)
+        assert "not learned yet" in dialog.quality_label.text()
+    finally:
+        dialog.close()
+        dialog.deleteLater()
+        QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+def test_a_damaged_quality_reference_is_dropped_on_load():
+    assert Profile.from_dict({"name": "X", "quality_ref": {"sharpness": 1}}).quality_ref is None
+    assert Profile.from_dict({"name": "X", "quality_ref": "junk"}).quality_ref is None

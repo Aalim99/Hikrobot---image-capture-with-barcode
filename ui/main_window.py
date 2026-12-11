@@ -30,6 +30,7 @@ import board_checks
 import board_geometry
 import capture_report
 import config as config_module
+import quality
 import roi as roi_mod
 import sn_list as sn_list_module
 from barcode_scanner import BACKEND_NAME
@@ -788,7 +789,8 @@ class MainWindow(QMainWindow):
     def _refresh_scene(self, now, raw_detected=True, unreadable=False):
         scene = self.tracker.scene(self.profile.panel_enabled, self.profile.expected_boards)
         scene = with_buffer(scene, self.profile.outline_buffer)
-        self._scene = board_checks.apply(scene, self.sn_list)
+        self._scene = board_checks.apply(scene, self.sn_list, self.profile.quality_ref,
+                                         bool(self.settings.get("quality_check", True)))
         self.view.set_scene(self._scene, self.profile.panel_enabled)
         self._render_boards()
         self.engine.observe(now, self._scene, raw_detected, unreadable)
@@ -809,6 +811,26 @@ class MainWindow(QMainWindow):
         self.view.set_overlays(scan.codes, result.unreadable_rect)
         self._refresh_scene(now, result.raw_detected,
                             unreadable=result.unreadable_rect is not None and not scan.codes)
+        self.view.set_focus_text(self._focus_text())
+
+    def _focus_text(self):
+        """Focus meter while zoomed in: how sharp the SN labels in view are,
+        against this product's normal (for turning the lens's focus ring)."""
+        area = self.view.visible_area()
+        if area is None:
+            return ""
+        x, y, w, h = area.rect
+        seen = [b.quality for b in self._scene.boards
+                if b.quality is not None and b.quality.sharpness is not None
+                and x <= b.center[0] <= x + w and y <= b.center[1] <= y + h]
+        if not seen:
+            return "FOCUS - no SN label read in view"
+        now = quality.combine(seen)
+        percent = quality.focus_percent(now, self.profile.quality_ref)
+        if percent is not None:
+            return f"FOCUS {percent:.0f}% of normal"
+        ref = self.profile.quality_ref
+        return f"FOCUS {now.sharpness:.1f} (learning normal, {ref.get('samples', 0) if ref else 0}/{quality.MIN_SAMPLES})"
 
     def _tick(self):
         now = time.monotonic()
@@ -864,6 +886,13 @@ class MainWindow(QMainWindow):
         self.profiles.save()
         self.worker.set_profile(profile)
 
+    def _learn_quality(self, scene):
+        """Boards of this capture with nothing wrong teach the product's normal picture."""
+        good = [b.quality for b in scene.boards if b.quality is not None and b.sn and not b.issues]
+        if good:
+            self.profile.quality_ref = quality.learn(good, self.profile.quality_ref)
+            self.profiles.save()
+
     def _request_capture(self, scene, trigger, panel_mode=None):
         now = time.monotonic()
         frame = self.camera.latest()
@@ -874,6 +903,7 @@ class MainWindow(QMainWindow):
             panel_mode = self.profile.panel_enabled
         if not panel_mode and self.tracker.strategy == "outlines":
             self._learn_geometry()
+        self._learn_quality(scene)
         details = {
             **self.camera.details(),
             "Trigger": trigger,

@@ -20,6 +20,7 @@ from PySide6.QtCore import QObject, QRunnable, QThread, Signal
 
 import app_log
 import capture_report
+import quality
 import roi as roi_mod
 from barcode_scanner import scan_frame
 from board_finder import find_separate_boards
@@ -173,6 +174,8 @@ class VisionWorker(QThread):
                 outlines = [b for b in outlines if _inside(pixels, b.center)]
 
         scan = build_scan(detections, profile, outlines, size)
+        for board in scan.boards:   # sharpness of each SN label at full resolution, exposure on the preview
+            board.quality = quality.measure(frame, bgr, scale, board)
         return VisionResult(frame.frame_id, preview, size, scan, decoded.unreadable_rect,
                             bool(detections) or bool(outlines), True, detail=detail, detail_rect=detail_rect)
 

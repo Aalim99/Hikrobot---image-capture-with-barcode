@@ -31,6 +31,7 @@ class BoardObs:
     sn_candidates: tuple = ()          # every distinct SN text found on it
     sn_code: object = None             # the Detection the SN came from
     codes: tuple = ()                  # every code on this board
+    quality: object = None             # quality.Quality measured in this scan, or None
 
 
 @dataclass
@@ -139,7 +140,8 @@ def build_scan(detections, profile, outlines=None, frame_size=(0, 0)) -> PanelSc
         # an SN outside every outline (outline missed) still makes a board
         used = {id(b.sn_code) for b in boards if b.sn_code is not None}
         for det in sn_codes:
-            if id(det) not in used and not any(b.box.contains(board_geometry.code_center(det)) for b in boards):
+            if id(det) not in used and not any(b.box is not None and b.box.contains(board_geometry.code_center(det))
+                                               for b in boards):
                 boards.append(BoardObs(center=board_geometry.code_center(det), sn=det.text,
                                        sn_candidates=(det.text,), sn_code=det, codes=(det,)))
     elif profile.geometry and sn_codes:

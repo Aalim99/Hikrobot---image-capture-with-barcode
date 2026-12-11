@@ -13,13 +13,16 @@ position), so reads add up instead of flickering:
 
 scene() summarises the current state for the capture engine and the UI.
 """
-from collections import Counter
+from collections import Counter, deque
 from dataclasses import dataclass, replace
 
 import numpy as np
 
 import board_geometry
+import quality as quality_mod
 from board_layout import reading_order
+
+QUALITY_SCANS = 3      # a board's image quality is the median of its last few scans
 
 
 @dataclass(frozen=True)
@@ -32,7 +35,8 @@ class SceneBoard:
     center: tuple = (0.0, 0.0)
     candidates: tuple = ()
     in_list: bool | None = None    # SN in the product's SN list (None = no list, or no SN)
-    issues: tuple = ()             # board_checks issue names, e.g. ("not_in_list",)
+    issues: tuple = ()             # board_checks issue names, e.g. ("not_in_list", "blurred")
+    quality: object = None         # quality.Quality (median of the last scans), or None
 
 
 @dataclass(frozen=True)
@@ -71,6 +75,7 @@ class _Track:
         self.votes = Counter()
         self.manual = None
         self.last_seen = now
+        self.qualities = deque(maxlen=QUALITY_SCANS)
 
     def tolerance(self):
         if self.box is not None:
@@ -137,6 +142,8 @@ class BoardTracker:
             track.code_length = board_geometry.code_length(obs.sn_code)
         for text in obs.sn_candidates or ((obs.sn,) if obs.sn else ()):
             track.votes[text] += 1
+        if obs.quality is not None:
+            track.qualities.append(obs.quality)
         track.last_seen = now
 
     # ---------- operator input ----------
@@ -184,7 +191,8 @@ class BoardTracker:
         boards = []
         for number, track in enumerate(ordered, start=1):
             sn, source, candidates = self._resolve(track)
-            boards.append(SceneBoard(number, track.id, sn, source, track.box, track.center, candidates))
+            boards.append(SceneBoard(number, track.id, sn, source, track.box, track.center, candidates,
+                                     quality=quality_mod.combine(track.qualities)))
 
         panel, panel_source = self.panel() if panel_required else (None, "off")
         problems = []

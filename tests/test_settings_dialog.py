@@ -90,13 +90,14 @@ def test_values_reflect_the_edited_fields(fake, make_dialog):
     dialog.alerts_enabled.setChecked(False)
     dialog.alert_delay.setValue(4.5)
     dialog.show_all.setChecked(True)
+    dialog.quality_check.setChecked(False)
 
     assert dialog.values() == {
         "output_dir": "D:/Boards", "image_format": "png", "jpeg_quality": 80, "camera_serial": "",
         "exposure_auto": False, "exposure_us": 4500.0, "gain_auto": False, "gain_db": 6.5,
         "white_balance": "auto", "gamma_override": True, "gamma": 2.2,
         "acquisition_fps": 12.0, "capture_delay_seconds": 2.5,
-        "barcode_lost_reset_seconds": 3.0, "barcode_stable_reads": 4,
+        "barcode_lost_reset_seconds": 3.0, "barcode_stable_reads": 4, "quality_check": False,
         "alerts_enabled": False, "alert_sound": True, "alert_delay_seconds": 4.5, "show_all_barcodes": True,
     }
     assert set(dialog.values()) <= set(config.DEFAULT_SETTINGS)   # nothing unknown leaks into settings.json

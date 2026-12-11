@@ -20,6 +20,7 @@ import openpyxl
 
 import capture_report
 import config
+import quality
 import sn_list
 import ui.main_window as main_window_module
 from frame import BGR, Frame
@@ -671,7 +672,7 @@ def test_a_board_outside_the_sn_list_holds_the_capture_until_capture_anyway(cut_
     assert [r["In SN list"] for r in rows] == ["yes"] * 5 + ["no"]
     assert "is not in the SN list" in rows[5]["Problems"]
     listing = (cut_rig.captures / f"BATCH_{SIX[0]}" / f"BATCH_{SIX[0]}_attempt_1_boards.txt").read_text()
-    assert f"6\t{SIX[5]}\tread" in listing and listing.rstrip().endswith("\tno")
+    assert f"6\t{SIX[5]}\tread" in listing and listing.rstrip().endswith("\tno\tok")
     assert win.sn_list_progress.text() == "5 / 5 captured  ·  all captured"
     stored = sn_list.SnList.load(cut_rig.tmp_path / "sn_lists" / "Cut product.json")
     assert stored.done == 5 and stored.missing() == []
@@ -770,3 +771,97 @@ def test_a_typed_single_board_outside_the_list_asks_first(cut_rig, monkeypatch):
     win.capture_btn.click()
     assert wait_until(lambda: win.session_count == 1)
     assert report_rows(cut_rig)[0]["In SN list"] == "no"
+
+
+# ---------- image quality ----------
+
+def capture_good_boards(rig):
+    image, truth = cut_scene(SIX, size=SIZE, angles=[0] * 6)
+    rig.show(image)
+    rig.arm()
+    assert wait_until(lambda: rig.win.session_count == 1)
+    return image, truth
+
+
+def take_away(rig):
+    rig.show(None)
+    assert wait_until(lambda: not rig.win._scene.boards)
+    pump(800)
+
+
+def blur_board(image, t, sigma=0.6):
+    """`image` with one board (from cut_scene's truth) slightly out of focus."""
+    out = image.copy()
+    (cx, cy), (w, h) = t["center"], t["size"]
+    x0, y0, x1, y1 = int(cx - w / 2) - 20, int(cy - h / 2) - 20, int(cx + w / 2) + 20, int(cy + h / 2) + 20
+    out[y0:y1, x0:x1] = cv2.GaussianBlur(image[y0:y1, x0:x1], (0, 0), sigma)
+    return out
+
+
+def test_good_captures_teach_the_products_normal_picture(cut_rig):
+    assert cut_rig.win.profile.quality_ref is None
+    capture_good_boards(cut_rig)
+    ref = cut_rig.win.profile.quality_ref
+    assert ref["samples"] == 6 and quality.ready(ref)
+    assert ProfileStore.load(cut_rig.tmp_path / "profiles.json").get("Cut product").quality_ref["samples"] == 6
+    rows = report_rows(cut_rig)
+    assert {r["Quality"] for r in rows} == {"ok"}
+    assert all(float(r["Sharpness"]) > 0 and 50 < float(r["Brightness"]) < 120 for r in rows)
+
+
+def test_a_blurred_board_holds_the_capture_and_raises_the_alert(cut_rig):
+    win = cut_rig.win
+    image, truth = capture_good_boards(cut_rig)
+    take_away(cut_rig)
+    cut_rig.show(blur_board(image, truth[1]))
+    assert wait_until(lambda: cut_rig.status() == "attention")
+    assert wait_until(lambda: win.alert.isVisible())
+    assert "Board 2: image blurred" in win.alert_text.text()
+    assert [b.issues for b in win._scene.boards] == [(), ("blurred",)] + [()] * 4
+    pump(500)
+    assert win.session_count == 1, "a blurred board is not saved automatically"
+
+    win.alert_anyway_btn.click()
+    assert wait_until(lambda: win.session_count == 2)
+    rows = report_rows(cut_rig)[6:]
+    assert [r["Quality"] for r in rows] == ["ok", "blurred", "ok", "ok", "ok", "ok"]
+    assert "image blurred" in rows[1]["Problems"]
+    assert win.profile.quality_ref["samples"] == 11, "the blurred board does not teach the reference"
+
+
+def test_a_dark_picture_holds_the_capture(cut_rig):
+    win = cut_rig.win
+    image, _ = capture_good_boards(cut_rig)
+    take_away(cut_rig)
+    cut_rig.show(np.clip(image.astype(np.float32) * 0.5, 0, 255).astype(np.uint8))
+    assert wait_until(lambda: cut_rig.status() == "attention")
+    assert wait_until(lambda: "image too dark" in win.alert_text.text())
+    assert all("too_dark" in b.issues for b in win._scene.boards)
+    assert win.session_count == 1
+
+
+def test_with_the_quality_check_off_a_blurred_board_is_captured(cut_rig):
+    win = cut_rig.win
+    image, truth = capture_good_boards(cut_rig)
+    win.settings["quality_check"] = False
+    take_away(cut_rig)
+    cut_rig.show(blur_board(image, truth[1]))
+    assert wait_until(lambda: win.session_count == 2)
+    assert report_rows(cut_rig)[7]["Quality"] == "ok"   # measured, but not judged
+
+
+def test_the_focus_meter_shows_while_zoomed_in(cut_rig):
+    win = cut_rig.win
+    image, truth = cut_scene(SIX, size=SIZE, angles=[0] * 6)
+    cut_rig.show(image)
+    assert wait_until(lambda: len([b for b in win._scene.boards if b.sn]) == 6)
+    assert win.view._focus_text == ""                      # not zoomed: no meter
+    centre = cut_rig.pos(*truth[0]["center"])
+    win.view.zoom_by(3.0, (centre.x(), centre.y()))
+    assert wait_until(lambda: "learning normal, 0/5" in win.view._focus_text)
+
+    cut_rig.arm()
+    assert wait_until(lambda: win.session_count == 1)
+    assert wait_until(lambda: "% of normal" in win.view._focus_text)
+    percent = float(win.view._focus_text.split()[1].rstrip("%"))
+    assert 80 < percent < 120

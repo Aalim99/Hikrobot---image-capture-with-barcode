@@ -83,6 +83,7 @@ class VideoView(QWidget):
 
         self._view = Viewport()
         self._detail = None            # sharp cut of the visible part while zoomed: (QImage, buffer, frame rect)
+        self._focus_text = ""          # focus meter for the zoom chip
         self._press = None             # left press outside edit mode: becomes a click or a pan
         self._pan = None               # (last position, start position) while dragging the picture
         self._pan_moved = False
@@ -100,6 +101,12 @@ class VideoView(QWidget):
         if resized and self._view.zoomed:     # another camera / resolution: start from the whole frame
             self.fit()
         self.update()
+
+    def set_focus_text(self, text):
+        """Shown in the zoom chip, e.g. 'FOCUS 98% of normal' ("" = nothing)."""
+        if text != self._focus_text:
+            self._focus_text = text
+            self.update()
 
     def show_detail(self, rgb, frame_rect):
         """A full-resolution cut of `frame_rect` (frame pixels) to draw over the
@@ -464,7 +471,8 @@ class VideoView(QWidget):
         if not self._view.zoomed:
             return
         visible = self._visible_rect(rect)
-        self._chip(painter, f"ZOOM {self._view.zoom * 100:.0f}%   ·   double-click or 0 = whole frame",
+        focus = f"   ·   {self._focus_text}" if self._focus_text else ""
+        self._chip(painter, f"ZOOM {self._view.zoom * 100:.0f}%{focus}   ·   double-click or 0 = whole frame",
                    visible.right() - 10, visible.bottom() - 10, "panel_hi", C["text"], above=True,
                    right=True, bounds=visible, border=True)
 
@@ -567,11 +575,13 @@ class VideoView(QWidget):
             painter.drawText(QRectF(badge.x() - radius, badge.y() - radius, 2 * radius, 2 * radius),
                              Qt.AlignCenter, str(board.number))
             if board.sn:
-                text = board.sn + (f" · {issue_text(board.issues)}" if board.issues else "")
+                text = board.sn
             elif board.source == "conflict":
                 text = "TWO SNs - click"
             else:
                 text = "NOT READ - click"
+            if board.issues:
+                text += f" · {issue_text(board.issues)}"
             self._chip(painter, text, badge.x(), badge.y() + radius + 4, colour, BOARD_INK[colour],
                        center=True, bounds=visible, font=mono(9, 700))
 

@@ -269,6 +269,15 @@ def test_a_2d_code_on_a_board_is_not_mistaken_for_the_panel_code():
     assert scan.panel.text == "PNL-RAIL"
 
 
+def test_several_sns_outside_every_outline_each_become_a_board():
+    box = BoardBox((100, 100), (100, 100), 0)
+    codes = [_det("12349520", center=(100, 100)), _det("12349521", center=(600, 100)),
+             _det("12349522", center=(900, 100))]
+    scan = build_scan(codes, Profile(panel_enabled=False), outlines=[box])
+    assert sorted(b.sn for b in scan.boards) == ["12349520", "12349521", "12349522"]
+    assert sum(1 for b in scan.boards if b.box is None) == 2
+
+
 # ---------- tracking across scans ----------
 
 def _scan(*boards, panel=None):

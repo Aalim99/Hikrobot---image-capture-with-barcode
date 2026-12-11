@@ -15,6 +15,8 @@ work starts:
   outline_buffer   extra space added round every board outline, on each
                    side, as a share of the board's shorter side (0.10 = 10%).
                    The outline on screen and the saved crop both include it.
+  quality_ref      this product's normal sharpness / brightness, learned
+                   from boards in good captures (see quality.py)
 
 Stored in profiles.json next to the app (per machine, not tracked by git).
 A broken file is kept as profiles.json.bak rather than silently replaced.
@@ -54,6 +56,7 @@ class Profile:
     geometry: dict | None = None
     background_tolerance: float = 18.0
     outline_buffer: float = DEFAULT_OUTLINE_BUFFER   # extra space round each board, x its shorter side
+    quality_ref: dict | None = None
     notes: str = field(default="")
 
     # ---- rules ----
@@ -111,6 +114,8 @@ class Profile:
         profile.outline_buffer = min(max(buffer, 0.0), MAX_OUTLINE_BUFFER) if buffer == buffer else DEFAULT_OUTLINE_BUFFER
         if not isinstance(profile.geometry, dict):
             profile.geometry = None
+        if not (isinstance(profile.quality_ref, dict) and isinstance(profile.quality_ref.get("history"), list)):
+            profile.quality_ref = None
         if not (isinstance(profile.scan_area, list) and len(profile.scan_area) == 4):
             profile.scan_area = None
         return profile

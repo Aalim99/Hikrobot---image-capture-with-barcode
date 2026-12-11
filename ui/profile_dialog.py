@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+import quality
 from profiles import MAX_OUTLINE_BUFFER, Profile
 from ui.theme import C
 
@@ -136,6 +137,17 @@ class ProfileDialog(QDialog):
         geo_row.addWidget(self.geometry_label, 1)
         geo_row.addWidget(forget)
         right.addLayout(geo_row)
+        quality_row = QHBoxLayout()
+        self.quality_label = QLabel("")
+        self.quality_label.setWordWrap(True)
+        self.forget_quality_btn = QPushButton("Forget")
+        self.forget_quality_btn.setProperty("variant", "ghost")
+        self.forget_quality_btn.setToolTip("Learn this product's normal picture again from the next good captures "
+                                           "(after changing the lens, light or exposure)")
+        self.forget_quality_btn.clicked.connect(self._forget_quality)
+        quality_row.addWidget(self.quality_label, 1)
+        quality_row.addWidget(self.forget_quality_btn)
+        right.addLayout(quality_row)
         self.errors = QLabel("")
         self.errors.setWordWrap(True)
         self.errors.setStyleSheet(f"color: {C['err']};")
@@ -231,6 +243,11 @@ class ProfileDialog(QDialog):
             self._current.geometry = None
             self._changed()
 
+    def _forget_quality(self):
+        if self._current is not None:
+            self._current.quality_ref = None
+            self._changed()
+
     # ---- editing ----
 
     def _changed(self, *_):
@@ -270,6 +287,21 @@ class ProfileDialog(QDialog):
             self.geometry_label.setText("Board size not learned yet. Capture this product's boards cut (panel OFF) "
                                         "once; after that, panels of it also get a crop per board.")
             self.geometry_label.setStyleSheet(f"color: {C['muted']};")
+
+        ref = p.quality_ref
+        if quality.ready(ref):
+            parts = [f"sharpness {ref['sharpness']:.1f}" if ref.get("sharpness") else "",
+                     f"brightness {ref['brightness']:.0f}" if ref.get("brightness") is not None else ""]
+            self.quality_label.setText(f"Normal picture learned from {ref['samples']} boards: "
+                                       + ", ".join(t for t in parts if t) + ".")
+            self.quality_label.setStyleSheet(f"color: {C['ok']};")
+        else:
+            have = ref.get("samples", 0) if ref else 0
+            self.quality_label.setText(f"Normal picture not learned yet ({have} of {quality.MIN_SAMPLES} boards). "
+                                       "It is learned from the boards of good captures; until then only very "
+                                       "dark or burnt-out pictures are held.")
+            self.quality_label.setStyleSheet(f"color: {C['muted']};")
+        self.forget_quality_btn.setEnabled(bool(ref))
         self._validate()
 
     def _validate(self):
