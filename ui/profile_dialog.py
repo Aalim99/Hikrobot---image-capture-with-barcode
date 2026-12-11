@@ -180,6 +180,9 @@ class ProfileDialog(QDialog):
         # _refresh_list already made row 0 current while loading, so when the
         # active profile is the first one no row change fires: fill the form here
         self._select(self.list.currentRow())
+        # open tall enough for every row at its natural height: squeezed below
+        # that, the text boxes cut off their letters
+        self.resize(self.sizeHint().expandedTo(self.minimumSize()))
 
     # ---- list handling ----
 

@@ -193,3 +193,15 @@ def test_alert_sound_and_delay_follow_the_alert_switch(fake, make_dialog):
     assert dialog.alert_sound.isEnabled() and dialog.alert_delay.isEnabled()
     dialog.alerts_enabled.setChecked(False)
     assert not dialog.alert_sound.isEnabled() and not dialog.alert_delay.isEnabled()
+
+
+def test_every_checkbox_label_fits(fake, make_dialog):
+    from PySide6.QtWidgets import QCheckBox
+
+    dialog = make_dialog(None, settings())
+    dialog.show()
+    QApplication.processEvents()
+    boxes = [b for b in dialog.findChildren(QCheckBox) if b.isVisible()]
+    assert dialog.quality_check in boxes
+    cut = [b.text() for b in boxes if b.width() < b.sizeHint().width()]
+    assert cut == []

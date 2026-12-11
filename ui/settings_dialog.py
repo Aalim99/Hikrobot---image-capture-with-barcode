@@ -184,9 +184,10 @@ class SettingsDialog(QDialog):
         form.addRow("Barcode gone before re-capture", self.lost_reset)
         self.stable_reads = _spin(1, 10, int(settings["barcode_stable_reads"]))
         form.addRow("Identical reads required", self.stable_reads)
-        self.quality_check = QCheckBox("Wait while a board is blurred, too dark or too bright")
+        self.quality_check = QCheckBox("Check blur and exposure")
         self.quality_check.setChecked(bool(settings.get("quality_check", True)))
-        self.quality_check.setToolTip("Judged against this product's normal picture, learned from good captures")
+        self.quality_check.setToolTip("Wait, and raise the alert, while a board is blurred, too dark or too bright.\n"
+                                      "Judged against this product's normal picture, learned from good captures.")
         form.addRow("Image quality", self.quality_check)
 
         # ---- alerts ----

@@ -38,6 +38,21 @@ def test_outline_buffer_is_shown_per_profile_and_saved(dialog):
     assert [p.outline_buffer for p in profiles] == [0.15, 0.12]
 
 
+def test_it_opens_with_room_for_every_field(dialog):
+    # the learned-size and normal-picture notes wrap over several lines; squeezed,
+    # the text boxes above them clipped their letters
+    from PySide6.QtWidgets import QAbstractSpinBox, QComboBox, QLineEdit
+
+    dialog.show()
+    QApplication.processEvents()
+    fields = [w for kind in (QLineEdit, QAbstractSpinBox, QComboBox) for w in dialog.findChildren(kind)
+              if w.isVisible() and not isinstance(w.parent(), QAbstractSpinBox)]
+    assert len(fields) >= 7
+    squeezed = [(w.objectName() or type(w).__name__, w.height(), w.sizeHint().height())
+                for w in fields if w.height() < w.sizeHint().height()]
+    assert squeezed == []
+
+
 def test_outline_buffer_has_a_sensible_range(dialog):
     dialog.buffer.setValue(500)
     assert dialog.buffer.value() == 50
