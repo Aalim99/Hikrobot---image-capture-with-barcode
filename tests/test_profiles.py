@@ -32,7 +32,7 @@ def test_corrupt_file_is_kept_as_backup_not_lost(tmp_path):
     path = tmp_path / "profiles.json"
     path.write_text("{not json")
     store = ProfileStore.load(path)
-    assert (tmp_path / "profiles.json.bak").read_text() == "{not json"
+    assert (tmp_path / "profiles.json.bak").read_text(encoding="utf-8") == "{not json"
     assert len(store.profiles) == 1
 
 
@@ -68,7 +68,7 @@ def test_rename_remove_and_active(tmp_path):
 def test_file_is_plain_json(tmp_path):
     path = tmp_path / "p.json"
     ProfileStore.load(path)
-    data = json.loads(path.read_text())
+    data = json.loads(path.read_text(encoding="utf-8"))
     assert set(data) == {"active", "profiles"} and data["profiles"][0]["sn_pattern"] == r"^\d{8}$"
 
 

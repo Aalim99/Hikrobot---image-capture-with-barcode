@@ -211,7 +211,7 @@ def test_panel_is_saved_under_its_code_with_a_numbered_folder_per_board(panel_ri
 
     folder = panel_rig.captures / "1234T56T7654321-000626"
     assert sorted(p.name for p in folder.iterdir() if p.is_dir()) == [f"{i + 1:02d}_{sn}" for i, sn in enumerate(SIX)]
-    listing = (folder / "1234T56T7654321-000626_attempt_1_boards.txt").read_text()
+    listing = (folder / "1234T56T7654321-000626_attempt_1_boards.txt").read_text(encoding="utf-8")
     assert all(f"{i + 1}\t{sn}\tread" in listing for i, sn in enumerate(SIX))
     assert panel_rig.win.count_label.text() == "6"
     assert panel_rig.win.history[0][1:] == ("1234T56T7654321-000626", 1, 6)
@@ -317,7 +317,7 @@ def test_an_unread_board_is_marked_alerts_and_waits_for_the_operator(cut_rig, ca
     assert wait_until(lambda: win.session_count == 1)
     assert not win.alert.isVisible()
     assert (cut_rig.captures / SIX[2] / f"{SIX[2]}_attempt_1.jpg").exists()
-    listing = (cut_rig.captures / f"BATCH_{SIX[0]}" / f"BATCH_{SIX[0]}_attempt_1_boards.txt").read_text()
+    listing = (cut_rig.captures / f"BATCH_{SIX[0]}" / f"BATCH_{SIX[0]}_attempt_1_boards.txt").read_text(encoding="utf-8")
     assert f"3\t{SIX[2]}\tmanual" in listing
 
     # the log tells the story afterwards
@@ -427,7 +427,7 @@ def test_capture_anyway_saves_unread_boards_as_not_read(cut_rig):
     assert wait_until(lambda: cut_rig.win.session_count == 1)
     batch = cut_rig.captures / f"BATCH_{SIX[0]}"
     assert (batch / f"BATCH_{SIX[0]}_attempt_1_02_NOT_READ.jpg").exists()
-    assert "Captured with problems" in (batch / "log.txt").read_text()
+    assert "Captured with problems" in (batch / "log.txt").read_text(encoding="utf-8")
     board2 = report_rows(cut_rig)[1]
     assert (board2["SN"], board2["SN source"], board2["Trigger"]) == ("", "not read", "capture anyway (operator)")
     assert "Board 2: SN not read" in board2["Problems"]
@@ -671,7 +671,7 @@ def test_a_board_outside_the_sn_list_holds_the_capture_until_capture_anyway(cut_
     rows = report_rows(cut_rig)
     assert [r["In SN list"] for r in rows] == ["yes"] * 5 + ["no"]
     assert "is not in the SN list" in rows[5]["Problems"]
-    listing = (cut_rig.captures / f"BATCH_{SIX[0]}" / f"BATCH_{SIX[0]}_attempt_1_boards.txt").read_text()
+    listing = (cut_rig.captures / f"BATCH_{SIX[0]}" / f"BATCH_{SIX[0]}_attempt_1_boards.txt").read_text(encoding="utf-8")
     assert f"6\t{SIX[5]}\tread" in listing and listing.rstrip().endswith("\tno\tok")
     assert win.sn_list_progress.text() == "5 / 5 captured  ·  all captured"
     stored = sn_list.SnList.load(cut_rig.tmp_path / "sn_lists" / "Cut product.json")

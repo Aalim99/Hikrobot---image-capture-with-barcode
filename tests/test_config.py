@@ -19,7 +19,7 @@ def test_creates_file_with_defaults_when_missing(tmp_path, monkeypatch):
 
     assert path.exists()
     assert settings == config.DEFAULT_SETTINGS
-    assert json.loads(path.read_text()) == config.DEFAULT_SETTINGS
+    assert json.loads(path.read_text(encoding="utf-8")) == config.DEFAULT_SETTINGS
 
 
 def test_does_not_rewrite_an_up_to_date_file(tmp_path, monkeypatch):
@@ -41,7 +41,7 @@ def test_adds_newly_introduced_keys(tmp_path, monkeypatch):
 
     assert settings["output_dir"] == "D:/Boards"  # user value kept
     assert settings["capture_delay_seconds"] == config.DEFAULT_SETTINGS["capture_delay_seconds"]
-    assert json.loads(path.read_text())["output_dir"] == "D:/Boards"
+    assert json.loads(path.read_text(encoding="utf-8"))["output_dir"] == "D:/Boards"
 
 
 def test_corrupt_file_falls_back_to_defaults(tmp_path, monkeypatch):

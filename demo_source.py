@@ -58,7 +58,10 @@ def _render_item(width, height, seed):
 def _label_image(serial, frame_width):
     linear = ASSETS / f"{serial}-code128.png"
     path = linear if linear.exists() else ASSETS / f"{serial}.png"
-    img = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
+    try:   # not cv2.imread: it cannot open a Windows path with non-ASCII letters in it
+        img = cv2.imdecode(np.fromfile(path, dtype=np.uint8), cv2.IMREAD_GRAYSCALE)
+    except OSError:
+        return None
     if img is None:
         return None
     target_w = int(frame_width * (LINEAR_FRACTION if linear.exists() else QR_FRACTION))

@@ -22,3 +22,6 @@ logs/
 sn_lists/
 build/
 dist/
+
+# Windows build (build_exe.bat)
+.build-venv/

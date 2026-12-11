@@ -41,7 +41,7 @@ def test_panel_mode_makes_a_panel_folder_with_a_subfolder_per_board(tmp_path):
     assert abs(crop.shape[1] - truth[1]["size"][0]) < 3 and abs(crop.shape[0] - truth[1]["size"][1]) < 3
     assert _read(folder / "1234T56T7654321-000626_attempt_1_full.jpg").shape[:2] == image.shape[:2]
 
-    listing = (folder / "1234T56T7654321-000626_attempt_1_boards.txt").read_text().splitlines()
+    listing = (folder / "1234T56T7654321-000626_attempt_1_boards.txt").read_text(encoding="utf-8").splitlines()
     assert "No\tSN\tSource\tImage\tIn SN list\tQuality" in listing
     assert "1\t12349520\tread\t1234T56T7654321-000626/01_12349520/12349520_attempt_1.jpg\t-\t-" in listing
 
@@ -54,7 +54,7 @@ def test_the_listing_says_which_boards_were_in_the_sn_list(tmp_path):
                                    replace(scene.boards[1], in_list=False, issues=("not_in_list",)),
                                    scene.boards[2]))
     saved = save_scene_capture(str(tmp_path), scene, image, panel_mode=True)
-    rows = (saved.folder / "P-1_attempt_1_boards.txt").read_text().splitlines()[4:]
+    rows = (saved.folder / "P-1_attempt_1_boards.txt").read_text(encoding="utf-8").splitlines()[4:]
     assert [r.split("\t")[-2] for r in rows] == ["yes", "no", "-"]
     assert saved.full_image == saved.folder / "P-1_attempt_1_full.jpg" and saved.full_image.is_file()
 
@@ -66,7 +66,7 @@ def test_the_same_panel_again_is_attempt_2_and_nothing_is_overwritten(tmp_path):
     assert (first.attempt, second.attempt) == (1, 2)
     assert (tmp_path / "P1" / "01_12349520" / "12349520_attempt_2.jpg").exists()
     assert (tmp_path / "P1" / "P1_attempt_1_full.jpg").exists()
-    log = (tmp_path / "P1" / "log.txt").read_text()
+    log = (tmp_path / "P1" / "log.txt").read_text(encoding="utf-8")
     assert "Attempt 1" in log and "Attempt 2" in log
 
 
@@ -79,7 +79,7 @@ def test_cut_boards_get_their_own_folders_plus_a_batch_folder(tmp_path):
         board = tmp_path / sn / f"{sn}_attempt_1.jpg"
         assert board.exists()
         assert _read(board).shape[0] > _read(board).shape[1]     # the upright portrait crop, not the whole picture
-        assert "Batch: BATCH_12349520 attempt 1" in (tmp_path / sn / "log.txt").read_text()
+        assert "Batch: BATCH_12349520 attempt 1" in (tmp_path / sn / "log.txt").read_text(encoding="utf-8")
     batch = sorted(p.name for p in (tmp_path / "BATCH_12349520").iterdir())
     assert batch == ["BATCH_12349520_attempt_1_boards.txt", "BATCH_12349520_attempt_1_full.jpg",
                      "BATCH_12349520_attempt_1_labeled.jpg", "log.txt"]
@@ -89,7 +89,7 @@ def test_unread_boards_saved_with_capture_anyway_are_marked_not_read(tmp_path):
     image, truth = cut_scene(SNS, size=(1800, 900), cols=3, angles=[0, 0, 0])
     save_scene_capture(str(tmp_path), _scene(truth, panel="P2", unread=("12349521",)), image, panel_mode=True)
     assert (tmp_path / "P2" / "02_NOT_READ" / "NOT_READ_attempt_1.jpg").exists()
-    assert "2\tNOT_READ\tnone" in (tmp_path / "P2" / "P2_attempt_1_boards.txt").read_text()
+    assert "2\tNOT_READ\tnone" in (tmp_path / "P2" / "P2_attempt_1_boards.txt").read_text(encoding="utf-8")
 
     save_scene_capture(str(tmp_path / "off"), _scene(truth, unread=("12349521",)), image, panel_mode=False)
     assert (tmp_path / "off" / "BATCH_12349520" / "BATCH_12349520_attempt_1_02_NOT_READ.jpg").exists()
@@ -106,7 +106,7 @@ def test_boards_without_an_outline_get_the_full_picture_in_their_folder(tmp_path
     image, truth = cut_scene(SNS, size=(1800, 900), cols=3, angles=[0, 0, 0])
     save_scene_capture(str(tmp_path), _scene(truth, boxes=False), image, panel_mode=False)
     assert _read(tmp_path / "12349520" / "12349520_attempt_1.jpg").shape[:2] == image.shape[:2]
-    assert "no outline found" in (tmp_path / "12349520" / "log.txt").read_text()
+    assert "no outline found" in (tmp_path / "12349520" / "log.txt").read_text(encoding="utf-8")
 
 
 def test_png_format_applies_to_every_file(tmp_path):

@@ -69,3 +69,15 @@ def test_demo_camera_matches_the_real_camera_interface():
     assert cam.open() and cam.reconfigure(CameraSettings()) and cam.connected
     cam.apply_settings(CameraSettings())
     cam.close()
+
+
+def test_labels_load_from_a_folder_with_non_ascii_letters(tmp_path, monkeypatch):
+    # e.g. the .exe unzipped under C:\Users\<name>\Downloads; cv2.imread fails on such paths on Windows
+    import shutil
+
+    folder = tmp_path / "Café Ünï 文件"
+    shutil.copytree(demo_source.ASSETS, folder)
+    monkeypatch.setattr(demo_source, "ASSETS", folder)
+    label = demo_source._label_image("SN-DEMO-0003", 1000)
+    assert label is not None and label.shape[1] == int(1000 * demo_source.LINEAR_FRACTION)
+    assert demo_source._label_image("NO-SUCH-LABEL", 1000) is None

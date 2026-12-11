@@ -2,7 +2,8 @@
 
 Starts the window even when no camera is attached, so the app can be set up
 before the hardware is connected. Run with --demo to drive the whole workflow
-with a synthetic camera.
+with a synthetic camera, or with --self-test to check the installation
+without a camera or a window (see selftest.py).
 """
 import argparse
 import sys
@@ -32,6 +33,9 @@ def main():
                         help="run with a synthetic camera, no hardware needed: 'panel' (default) = boards "
                              "joined in a panel with a panel code, 'cut' = boards cut and scattered, "
                              "'single' = one item at a time")
+    parser.add_argument("--self-test", action="store_true",
+                        help="check this installation without a camera or a window; exit code 0 = OK")
+    parser.add_argument("--report", metavar="FILE", help="with --self-test: also write the result to FILE")
     args = parser.parse_args()
 
     import platform
@@ -45,6 +49,13 @@ def main():
     log = app_log.get("app")
     log.info("Barcode Image Capture %s starting (%s, Python %s, %s) in %s; log: %s", __version__,
              "exe" if frozen() else "source", platform.python_version(), platform.platform(), app_dir(), log_path)
+
+    if args.self_test:
+        import selftest
+
+        code = selftest.run(args.report)
+        app_log.close()
+        sys.exit(code)
 
     _check_dependencies()
 
