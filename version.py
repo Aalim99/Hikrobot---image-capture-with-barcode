@@ -1,2 +1,2 @@
 """The app's version, shown in the window title, the log and the exe's zip name."""
-__version__ = "1.3.0"
+__version__ = "1.4.0"

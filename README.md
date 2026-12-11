@@ -12,21 +12,38 @@ serial number. A whole panel or a batch of cut boards is handled at once:
 - with **panel mode OFF** (boards already cut), finds each board's **outline**
   automatically and saves a **crop of every board** in its own folder,
 - marks a board whose label cannot be read in red; the operator **clicks it to type
-  or scan** the SN, and a red banner + beep makes sure it is not missed.
+  or scan** the SN, and a red banner + beep makes sure it is not missed,
+- checks every SN against the lot's **SN list** imported from Excel, and holds the
+  capture (red banner) for a board that is **not in the list**,
+- holds the capture when a board's picture is **blurred, too dark or too bright**,
+- writes a daily **capture report** (CSV for Excel) and **finds any SN** again (Ctrl+F),
+- keeps an **error/event log**, and comes as a ready-made **Windows .exe**.
 
-> **Ringkas (BM):** `pip install -r requirements.txt` -> pasang MVS Hikrobot ->
-> `python list_cameras.py --grab` (semak kamera) -> `python main.py`.
+> **Ringkas (BM):** Guna **BarcodeCapture.exe** (lihat [Install the .exe](#install-the-exe-no-python)):
+> pasang MVS Hikrobot -> unzip ke `C:\BarcodeCapture` -> jalankan `BarcodeCapture.exe`.
+> Atau dari kod: `pip install -r requirements.txt` -> `python list_cameras.py --grab` -> `python main.py`.
 > Pilih **produk** di atas (Profiles… untuk peraturan SN dan panel ON/OFF), letak board,
 > tekan **START**. Setiap board dibaca, dinombor 1, 2, 3… dari atas kiri, dan disimpan:
 > panel ON -> `folder-output/<kod panel>/01_<SN>/…`; panel OFF -> `folder-output/<SN>/`
 > (crop setiap board) + `BATCH_<SN board 1>/`. Board yang tak dapat dibaca jadi merah:
-> klik dan taip/scan SN. Cuba tanpa kamera: `python main.py --demo panel` atau `--demo cut`.
+> klik dan taip/scan SN.
+> **SN LIST → Import…** = senarai SN dari Excel (satu kolum); SN yang tiada dalam senarai
+> = merah "NOT IN LIST", capture ditahan. Gambar kabur/gelap/terang = merah "BLURRED"
+> dll., capture ditahan. **Capture anyway** sentiasa boleh. Laporan harian:
+> `folder-output/_reports/captures_<tarikh>.csv`; cari SN dengan **Ctrl+F**. Log ralat:
+> `logs\app.log` (Settings → Open log folder). Cuba tanpa kamera: `--demo panel` / `--demo cut`.
 
 ## What it looks like
 
 ![Panel mode: six boards read, numbered, panel code as title](docs/panel.png)
 
 ![Cut boards: outlines found, board 3 not read, red alert](docs/cut-boards.png)
+
+![SN list: board 4's SN is not in the lot's list, capture held](docs/sn-list.png)
+
+![Image quality: board 2 is out of focus, capture held](docs/quality-alert.png)
+
+![Search by SN: every capture of the boards, with the files one click away](docs/search.png)
 
 ![Zoomed in on board 3's label: full-resolution detail](docs/zoom.png)
 
@@ -38,9 +55,45 @@ serial number. A whole panel or a batch of cut boards is handled at once:
 
 </details>
 
+## Install the .exe (no Python)
+
+Every push to GitHub builds the Windows app automatically: the whole test suite runs
+on Windows, `BarcodeCapture.exe` is built, and the built exe must pass its own
+self-test before it is published.
+
+1. **Download**: on GitHub, open **Actions → Build Windows exe**, click the newest run
+   with a green tick, and under **Artifacts** download `BarcodeCapture-<version>-windows`
+   (a zip; you must be signed in to GitHub; kept for 30 days).
+2. **Install Hikrobot MVS** on that PC (the camera's own software; see Requirements).
+   It is not inside the zip.
+3. **Unzip to a folder you can write to**, e.g. `C:\BarcodeCapture`, not
+   `C:\Program Files`. The app keeps `settings.json`, `profiles.json`, `sn_lists\` and
+   `logs\` next to the exe.
+4. Run **BarcodeCapture.exe**. The exe is not signed, so Windows may show "Windows
+   protected your PC": click **More info → Run anyway**.
+
+Check an installation without the camera (the exe has no console window, so the result
+goes to a file):
+
+```
+BarcodeCapture.exe --self-test --report self-test.txt
+```
+
+`self-test.txt` lists each check with PASS/FAIL: decoder, a synthetic panel and cut
+boards through saving, the report and search, an Excel SN list, the window, and whether
+MVS is installed (reported, not required).
+
+**Updating**: unzip the new version into a new folder, copy `settings.json`,
+`profiles.json` and the `sn_lists` folder across from the old one, and run the new exe.
+
+**Building it yourself** on a Windows PC with 64-bit Python 3.10+: run
+`build_exe.bat`. It makes its own `.build-venv`, builds `dist\BarcodeCapture\` and runs
+the self-test on the result. The Hikrobot SDK is never put inside the exe: it is loaded
+from the MVS installation when the app starts.
+
 ## Requirements
 
-- Windows, **64-bit** Python 3.10+
+- Windows, **64-bit** Python 3.10+ (not needed for the .exe)
 - **Hikrobot MVS** installed (the camera's own software). This app drives the camera
   through MVS's SDK because the camera is USB3 Vision, not a webcam, so OpenCV
   cannot open it. The SDK is Hikrobot's proprietary software and is **not** included
@@ -68,7 +121,7 @@ Each step prints `[OK]` or `[FAIL]` with the reason, so you know exactly what to
 The app finds MVS's Python wrapper (`MvImport`) automatically in
 `C:\Program Files (x86)\MVS\Development\Samples\Python\MvImport`. If yours is
 elsewhere, set the `HIKROBOT_MVIMPORT_DIR` environment variable to that folder, or
-copy the `MvImport` folder next to `main.py` (it is git-ignored on purpose).
+copy the `MvImport` folder next to `main.py` or `BarcodeCapture.exe` (it is git-ignored on purpose).
 
 **Close MVS itself before starting this app**: only one program can hold the camera.
 
@@ -80,8 +133,9 @@ python main.py --demo cut       six cut boards on a white table; every second ba
 python main.py --demo single    one item at a time
 ```
 
-Demo mode uses synthetic boards and its own `profiles_demo.json`, so it never touches
-your real product profiles.
+The exe takes the same option: `BarcodeCapture.exe --demo panel`. Demo mode uses
+synthetic boards and its own `profiles_demo.json`, so it never touches your real
+product profiles.
 
 ## Product profiles (the rules)
 
@@ -103,10 +157,10 @@ A label usually has several codes. On a typical memory-module label, for example
 the SN qualifies. Turn on **Settings → Show every barcode** to see all codes on screen
 while you work out a rule.
 
-The scan area (the box you drag with **Edit area**) is stored per profile too.
-Profiles live in `profiles.json` next to the app (not tracked by git).
-
-*Planned: importing a list of expected serial numbers per profile.*
+The scan area (the box you drag with **Edit area**), the learned board size and the
+learned normal picture (see *Image quality check*) are stored per profile too.
+Profiles live in `profiles.json` next to the app (not tracked by git). Each profile
+also has its own SN list (see *SN list*).
 
 ## How boards are found and numbered
 
@@ -142,7 +196,7 @@ scan and missed in the next is not lost.
 ## Using the app
 
 ```
-python main.py          (or double-click run.bat)
+python main.py          (or double-click run.bat, or BarcodeCapture.exe)
 ```
 
 | Control | What it does |
@@ -155,18 +209,23 @@ python main.py          (or double-click run.bat)
 | **Enter panel code** / red panel chip | Type or scan the panel code when it cannot be read |
 | **Capture anyway** | Save what is in view now, even with unread boards (saved as `NOT_READ`) |
 | **Single board, typed** + **Capture now** | For one board whose label cannot be read at all |
+| **SN LIST**: **Import… / Missing… / Clear** | The lot's expected SNs (see *SN list*) |
+| **Find** box, or Ctrl+F | Search the capture reports for an SN or panel code (see *Capture report and search*) |
 | **Reconnect** (F5) | Re-opens the camera, e.g. after re-plugging a cable |
-| **Settings** | Output folder, camera, timing, alerts |
+| **Settings** | Output folder, camera, timing, alerts, image quality check, **Open log folder** |
 
 ### What happens automatically
 
 1. Every board in view is read and numbered; the list on the right shows each board's
    SN (red = not read yet).
-2. When **every board has an SN** (and the panel code is there in panel mode, and the
-   count is right if the profile sets one), a countdown starts so you can finish
-   positioning; then one full-resolution picture is taken and saved (below).
-3. If a board stays unread for *Alert after* seconds, the **red banner** appears and the
-   app beeps every few seconds until you fix it (click the board, or **Capture anyway**).
+2. When **every board has an SN** (and the panel code is there in panel mode, the
+   count is right if the profile sets one, every SN is in the SN list if one is
+   imported, and every picture is sharp and well exposed), a countdown starts so you can
+   finish positioning; then one full-resolution picture is taken and saved (below).
+3. If a problem lasts *Alert after* seconds (a board unread, an SN not in the list, a
+   blurred picture...), the **red banner** says which board and why, and the app beeps
+   every few seconds until it is fixed (click the board, or **Capture anyway**, which
+   saves anyway and records the problem in the report and the log).
 4. The same boards are not captured again while they sit there. Take them away for
    *Barcode gone before re-capture* seconds and they can be captured again, as
    `_attempt_2` (nothing is overwritten). If they were captured before, the status says
@@ -180,7 +239,7 @@ python main.py          (or double-click run.bat)
 {output}/1234T56T7654321-000626/                      the panel code
     1234T56T7654321-000626_attempt_1_full.jpg         the whole picture
     1234T56T7654321-000626_attempt_1_labeled.jpg      numbers + SNs + outlines drawn on it
-    1234T56T7654321-000626_attempt_1_boards.txt       No / SN / read|manual|none / crop file
+    1234T56T7654321-000626_attempt_1_boards.txt       No / SN / source / crop file / in SN list / quality
     log.txt
     01_12349524/12349524_attempt_1.jpg                crop of board 1 (once the product is learned)
     02_12349523/...
@@ -195,16 +254,124 @@ python main.py          (or double-click run.bat)
     BATCH_12349524_attempt_1_full.jpg / _labeled.jpg / _boards.txt
 ```
 
+**Every capture** also adds its boards to the day's report:
+
+```
+{output}/_reports/captures_2026-12-11.csv                 one row per board, see below
+```
+
 `boards.txt` is tab-separated, so it opens straight in Excel. Characters Windows does
 not allow in folder names (`\ / : * ? " < > |`) become `_`; the files keep the original
 text.
+
+## SN list
+
+For a lot whose serial numbers are known in advance, import the list and the app
+checks every board against it.
+
+**Import**: **SN LIST → Import…** and pick an Excel file (`.xlsx`/`.xlsm`), a `.csv` or
+a `.txt`. The file needs **one column of SNs**; other columns and header rows are fine.
+The app reads every sheet, takes the column where most cells match the product's
+**SN pattern**, and shows what it found before using it ("119 SNs found in sheet 'Lot',
+column B", plus repeated SNs, cells left out, and numbers it repaired). Repairs: an SN
+that Excel stored as a number (`12349524.0`) or that lost up to two leading zeros
+(`12349524` back to `0012349524` when the SN pattern needs 10 digits) is put back as text. SNs are compared ignoring case
+and surrounding spaces.
+
+**While capturing**:
+
+- A board whose SN (read or typed) is **not in the list** turns red with
+  **NOT IN LIST**. Auto-capture waits and, after *Alert after*, the red banner says
+  "Board 4: SN 12349503 is not in the SN list (lot_0612.xlsx)". Take the wrong board
+  away, or press **Capture anyway** to save it (recorded as *In SN list = no*).
+- Typing an SN for a board warns at once when it is not in the list (the board then
+  waits like any other board outside the list). **Single board, typed** asks before
+  saving an SN that is not in the list.
+- The card shows the progress, **"36 / 119 captured · 83 to go"**. **Missing…** lists
+  the SNs not captured yet, with **Save as…** (`.txt` or `.csv`).
+
+**One list per product**: switching the product switches the list. Importing again
+(the next lot) replaces the list; SNs that are in both keep their "captured" mark.
+**Clear** stops checking. Lists are kept in `sn_lists\<product>.json` next to the app,
+so progress survives a restart. Without a list, every SN that matches the pattern is
+accepted, as before.
+
+## Image quality check
+
+Every board is measured in every scan:
+
+- **sharpness** of its SN label, cut from the full-resolution frame (variance of the
+  Laplacian, divided by the label's contrast so a lighting change does not look like blur),
+- **brightness** of the board, and how much of it is **burnt out** (pure white).
+
+The app **learns the product's normal picture** by itself, from boards in captures that
+had no problems (the median of the last 40 boards). Until 5 boards are learned, only the
+absolute limits apply. A board is held when, compared with normal:
+
+| Problem | Rule |
+|---|---|
+| **BLURRED** | sharpness below 50% of normal (board or hand still moving, or the lens is out of focus) |
+| **TOO DARK** | brightness below 60% of normal, or below 25 out of 255 at any time |
+| **TOO BRIGHT** | brightness above 140% of normal |
+| **OVEREXPOSED** | more than 30% of the board burnt out, or 15 points more than normal |
+
+A held board is red with its problem (e.g. **BLURRED**), auto-capture waits and the red
+banner follows, as for an unread board. Each board's value is the median of its last 3
+scans, so one jerky frame does not trigger it. **Capture anyway** saves it and the
+report records the quality.
+
+**Focus meter**: zoom in on a board and the chip under the picture shows
+**FOCUS 98% of normal** (before the normal picture is learned: the raw score, e.g.
+"FOCUS 25.3 (learning normal, 3/5)"). Turn the lens focus ring for the highest value.
+
+**After changing the lens, focus, lighting or exposure on purpose**, open
+**Profiles…** and press **Forget** next to "Normal picture learned from N boards"; the
+next good captures teach it again. **Settings → Image quality → Check blur and exposure**
+turns the check off.
+
+## Capture report and search
+
+After every capture, one row per board is added to
+`{output}/_reports/captures_YYYY-MM-DD.csv` (a new file each day). It opens straight in
+Excel (UTF-8 with BOM; text that Excel would run as a formula is written with a leading
+`'`).
+
+| Column | |
+|---|---|
+| Date, Time, Product | When, and the product profile |
+| Capture, Panel | The capture's folder name (panel code, `BATCH_<SN>`, or the SN of a single board) and the panel code |
+| Board No, SN, SN source | Board number, its SN, and `read`, `typed` or `not read` |
+| In SN list | `yes`, `no`, or empty when no list is imported |
+| Sharpness, Brightness, Quality | The measured values, and `ok` or the problems (`blurred`...); empty when not measured |
+| Trigger, Attempt | `automatic (every board read)`, `capture anyway (operator)` or `manual entry` (single board, typed); the attempt number |
+| Crop image, Full image | The files, relative to the output folder |
+| Problems | What was wrong with that board (or the whole capture) when it was saved |
+
+**If the report is open in Excel**, Windows locks it. The app keeps the new rows,
+shows an amber note, and writes them as soon as the file is closed (it retries every 20
+seconds and on the next capture). Rows that are still waiting when the app closes are
+written into the log, so nothing is lost.
+
+**Search**: type part of an SN or panel code in the **Find** box (RECENT CAPTURES) or
+press **Ctrl+F**. Every report in the output folder is searched, newest capture first
+(up to 500 rows). Select a row and **Open image** (or double-click), **Open full
+picture** or **Open folder**.
+
+## Log
+
+`logs\app.log` next to the app records what happened and every error: start-up
+(version, camera settings), the camera connecting, disconnecting and reconnecting, each
+capture saved (boards, trigger), failed saves, each alert with its problems, typed SNs
+and panel codes, **Capture anyway**, product and settings changes, SN list imports, and
+any unexpected error with its details. One file per day, the last 30 days are kept.
+**Settings → Open log folder** opens it. When reporting a problem, send that day's log.
 
 ## Settings
 
 | Setting | Meaning |
 |---|---|
 | Output folder | Where the folders are created |
-| Image format | JPEG (default) or PNG (lossless). See *Image quality* |
+| Image format | JPEG (default) or PNG (lossless). See *Getting a clear picture* |
 | JPEG quality | 1-100. Only used for JPEG |
 | Device | Which camera, by serial number. "Automatic" uses the first one found |
 | Exposure / Gain | Auto, or fixed values. For repeatable pictures under steady lighting, fixed is better than auto. Changes apply live |
@@ -214,10 +381,12 @@ text.
 | Delay after barcode is read | Countdown before the shot |
 | Barcode gone before re-capture | How long the boards must be out of view before they can be captured again |
 | Identical reads required | How many times an SN must be read on a board before it counts |
+| Image quality | **Check blur and exposure**: hold a board that is blurred, too dark or too bright (default on; see *Image quality check*) |
 | Alert / Sound / Alert after | The red banner, its beep, and how long a problem must last before it shows |
 | Show every barcode | Draws every code, not just the SNs: a setup aid for writing profile rules |
+| **Open log folder** | Opens `logs\` (see *Log*) |
 
-Settings are stored in `settings.json` next to `main.py` (created on first run, not
+Settings are stored in `settings.json` next to the app (created on first run, not
 tracked by git). If the camera refuses a setting, an amber **"N camera settings not
 applied"** label appears next to the camera name; `python list_cameras.py --features`
 shows what it supports.
@@ -232,7 +401,7 @@ shows what it supports.
   in the sandbox: reading the whole picture ~0.5 s, a scan area around a panel ~0.08 s.
 - Use manual or fixed focus; autofocus hunting between shots gives inconsistent sharpness.
 
-## Image quality
+## Getting a clear picture
 
 What makes a picture clear is mostly physical: **lens focus and aperture, lighting,
 a short exposure, and distance**. Software cannot add detail that was never captured.
@@ -281,8 +450,8 @@ included (the folder `...\MVS\Development\Samples\Python\MvImport` must exist), 
 `HIKROBOT_MVIMPORT_DIR` at your copy.
 
 **"could not load the MVS runtime ... MvCameraControl.dll"**: MVS is not installed, or
-Python is 32-bit (use 64-bit Python), or MVS was installed after Python started: open a
-new terminal.
+Python is 32-bit (use 64-bit Python; the .exe is always 64-bit), or MVS was installed
+after the app or the terminal was started: start it again.
 
 **"No Hikrobot USB camera found"**: check the cables and USB 3.0 ports. Windows Device
 Manager should list the camera under the USB3 Vision devices.
@@ -297,6 +466,25 @@ frame rate cap.
 **"N camera settings not applied"**: hover the label for which one, and run
 `python list_cameras.py --grab --features`.
 
+**SN list import finds 0 SNs, or the wrong column**: the SN column is the one whose
+cells match the product's *SN pattern*; type an SN from the file into **Test** in
+Profiles… to check the pattern. If Excel dropped more than two leading zeros, format
+the column as Text in Excel and enter the SNs again (or export them as `.csv` from the
+original source).
+
+**A board shows BLURRED / TOO DARK but looks fine**: the normal picture was learned
+under a different focus or light. Press **Forget** in Profiles… so it is learned again,
+and check the lens with the focus meter (zoom in). As a last resort, turn off
+**Settings → Check blur and exposure**.
+
+**Amber "The capture report is open in another program"**: close the report in Excel;
+the waiting rows are written within 20 seconds. To look at today's report while
+capturing, open a copy of it.
+
+**The .exe does not start, or closes at once**: look in `logs\app.log` next to the exe,
+run `BarcodeCapture.exe --self-test --report self-test.txt`, and make sure the folder is
+writable (not under `C:\Program Files`).
+
 ## Tests
 
 ```
@@ -304,9 +492,13 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
-The suite (334 tests) needs no hardware and no display. Board finding, numbering, rules,
+The suite (441 tests) needs no hardware and no display, and runs on Windows on every
+push (GitHub Actions, before the .exe is built). Board finding, numbering, rules,
 tracking, the capture logic and saving run on synthetic boards drawn by
 `synthetic_boards.py`; the window is driven end to end with a stage camera. The Hikrobot
 layer is tested against `tests/fake_mvimport/`, a stand-in that copies the real
-wrapper's API shape. **None of this proves the real camera behaves identically**, so on
-the machine with the camera, run `python list_cameras.py --grab --features` once.
+wrapper's API shape. SN lists are tested with real `.xlsx` files written by openpyxl,
+the quality check with boards blurred, darkened and brightened on purpose. **None of
+this proves the real camera behaves identically**, so on the machine with the camera,
+run `python list_cameras.py --grab --features` once (from source) and do a first real
+capture before production.
