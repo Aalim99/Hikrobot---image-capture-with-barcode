@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 )
 
 import capture_report
+from ui.sizing import fit_to_content
 from ui.theme import C, mono, qcolor
 
 # table column -> report column
@@ -35,7 +36,6 @@ class SearchDialog(QDialog):
     def __init__(self, parent, output_dir, text="", opener=open_path):
         super().__init__(parent)
         self.setWindowTitle("Find a capture")
-        self.setMinimumSize(980, 560)
         self._output_dir = output_dir
         self._open = opener
         self.hits = []
@@ -97,6 +97,7 @@ class SearchDialog(QDialog):
 
         self.entry.setFocus(Qt.OtherFocusReason)
         self.run_search()
+        fit_to_content(self, 980, 560)
 
     # ---------- searching ----------
 

@@ -9,6 +9,7 @@ still holds the capture until 'Capture anyway'.)
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout
 
+from ui.sizing import fit_to_content
 from ui.theme import C, mono
 
 
@@ -18,7 +19,6 @@ class ManualSnDialog(QDialog):
     def __init__(self, parent, title, prompt, current="", pattern=None, sn_list=None):
         super().__init__(parent)
         self.setWindowTitle(title)
-        self.setMinimumWidth(460)
         self._pattern = pattern
         self._sn_list = sn_list
         self._result = None
@@ -64,6 +64,7 @@ class ManualSnDialog(QDialog):
         self.entry.setFocus(Qt.OtherFocusReason)
         self.entry.selectAll()
         self._check(current)
+        fit_to_content(self, 460)
 
     def _check(self, text):
         text = text.strip()

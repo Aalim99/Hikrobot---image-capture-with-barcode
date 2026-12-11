@@ -3,6 +3,7 @@ from pathlib import Path
 
 from PySide6.QtWidgets import QDialog, QFileDialog, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QVBoxLayout
 
+from ui.sizing import fit_to_content
 from ui.theme import C, mono
 
 
@@ -16,7 +17,6 @@ class MissingDialog(QDialog):
     def __init__(self, parent, sn_list, ask_path=ask_save_path):
         super().__init__(parent)
         self.setWindowTitle(f"Not captured yet - {sn_list.name}")
-        self.setMinimumSize(420, 520)
         self._ask_path = ask_path
         self.missing = sn_list.missing()
         self._name = sn_list.name
@@ -52,6 +52,7 @@ class MissingDialog(QDialog):
         close.clicked.connect(self.accept)
         buttons.addWidget(close)
         root.addLayout(buttons)
+        fit_to_content(self, 420, 520)
 
     def save(self):
         suggested = f"{Path(self._name).stem}_missing.txt"

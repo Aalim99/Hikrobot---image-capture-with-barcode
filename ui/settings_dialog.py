@@ -21,6 +21,9 @@ from shiboken6 import isValid
 
 import hik_camera
 from app_paths import app_dir
+from ui.sizing import fit_to_content
+
+MIN_WIDTH = 1000
 
 
 def log_folder():
@@ -81,7 +84,6 @@ class SettingsDialog(QDialog):
     def __init__(self, parent, settings: dict, demo: bool = False, on_balance_once=None):
         super().__init__(parent)
         self.setWindowTitle("Settings")
-        self.setMinimumWidth(1000)
         self._settings = settings
         self._demo = demo
         self._on_balance_once = on_balance_once   # callable -> bool, measures white balance now
@@ -252,6 +254,7 @@ class SettingsDialog(QDialog):
             self._fill_cameras()
         if self._on_balance_once is None:
             self.balance_btn.setEnabled(False)
+        fit_to_content(self, MIN_WIDTH)
 
     def _format_changed(self):
         self.jpeg_quality.setEnabled(self.image_format.currentData() == "jpg")
@@ -288,13 +291,11 @@ class SettingsDialog(QDialog):
         QTimer.singleShot(0, self._fit_height)
 
     def _fit_height(self):
-        # Word-wrapped notes need more height than the dialog's first size
-        # estimate gives them, which squashes the controls above them.
+        # Once shown, word-wrapped notes (and a note that appeared since) may
+        # need more room than the first estimate; grow, never shrink.
         if not isValid(self):   # the deferred call can outlive the dialog
             return
-        needed = self.layout().totalHeightForWidth(self.width())
-        if needed > self.height():
-            self.resize(self.width(), needed)
+        fit_to_content(self, MIN_WIDTH)
 
     def _refresh_cameras(self):
         self._fill_cameras()

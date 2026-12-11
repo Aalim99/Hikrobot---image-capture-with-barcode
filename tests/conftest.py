@@ -20,6 +20,9 @@ def fake(monkeypatch):
 
     monkeypatch.setenv("HIKROBOT_MVIMPORT_DIR", str(FAKE_MVIMPORT_DIR))
     monkeypatch.setattr(hik_camera, "_sdk", None)
+    # load_sdk() puts the wrapper's folder on sys.path; take it off again, or a
+    # later test that loads another wrapper would import the fake one instead
+    monkeypatch.setattr(sys, "path", list(sys.path))
     sys.modules.pop("MvCameraControl_class", None)
     module = hik_camera.load_sdk()
     module.FAKE.__init__()

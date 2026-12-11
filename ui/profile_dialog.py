@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 
 import quality
 from profiles import MAX_OUTLINE_BUFFER, Profile
+from ui.sizing import fit_to_content
 from ui.theme import C
 
 
@@ -34,7 +35,6 @@ class ProfileDialog(QDialog):
     def __init__(self, parent, store):
         super().__init__(parent)
         self.setWindowTitle("Product profiles")
-        self.setMinimumSize(900, 620)
         self._profiles = [copy.deepcopy(p) for p in store.profiles]
         self._active = store.active
         self._current = None
@@ -180,9 +180,7 @@ class ProfileDialog(QDialog):
         # _refresh_list already made row 0 current while loading, so when the
         # active profile is the first one no row change fires: fill the form here
         self._select(self.list.currentRow())
-        # open tall enough for every row at its natural height: squeezed below
-        # that, the text boxes cut off their letters
-        self.resize(self.sizeHint().expandedTo(self.minimumSize()))
+        fit_to_content(self, 900, 620)
 
     # ---- list handling ----
 
