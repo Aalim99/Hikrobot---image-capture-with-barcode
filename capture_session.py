@@ -230,6 +230,8 @@ def save_scene_capture(
         log.append(f"{label}: {value}")
     if scene.problems:
         log.append("Captured with problems: " + "; ".join(scene.problems))
+    if scene.ignored:
+        log.append("Problems set to Ignore (Settings -> Alerts): " + "; ".join(scene.ignored))
     if any(b.box is None for b in scene.boards):
         log.append("Crops: not made for every board - the board outline is unknown. For joined panels the "
                    "app learns it after capturing this product's boards cut (panel mode OFF) once.")

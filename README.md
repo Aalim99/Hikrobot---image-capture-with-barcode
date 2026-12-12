@@ -18,6 +18,8 @@ serial number. A whole panel or a batch of cut boards is handled at once:
 - checks every SN against the lot's **SN list** imported from Excel, and holds the
   capture (red banner) for a board that is **not in the list**,
 - holds the capture when a board's picture is **blurred, too dark or too bright**,
+- lets you choose, **per alert**, to hold and alert, hold silently or ignore it
+  (**Settings → Alerts**),
 - writes a daily **capture report** (CSV for Excel) and **finds any SN** again (Ctrl+F),
 - keeps an **error/event log**, and comes as a ready-made **Windows .exe**.
 
@@ -33,7 +35,11 @@ serial number. A whole panel or a batch of cut boards is handled at once:
 > (tiada setting khas).
 > **SN LIST → Import…** = senarai SN dari Excel (satu kolum); SN yang tiada dalam senarai
 > = merah "NOT IN LIST", capture ditahan. Gambar kabur/gelap/terang = merah "BLURRED"
-> dll., capture ditahan. **Capture anyway** sentiasa boleh. Laporan harian:
+> dll., capture ditahan. **Capture anyway** sentiasa boleh. **Settings → tab Alerts**:
+> setiap alert (contoh *Image blurred*) boleh pilih **Hold + alert** (tahan, banner
+> merah + bunyi), **Hold silently** (tahan, board merah, tiada banner/bunyi) atau
+> **Ignore** (bukan masalah: capture terus, tapi tetap direkod dalam laporan dan log).
+> Alert baru pada masa depan akan muncul sendiri dalam tab itu. Laporan harian:
 > `folder-output/_reports/captures_<tarikh>.csv`; cari SN dengan **Ctrl+F**. Log ralat:
 > `logs\app.log` (Settings → Open log folder). Cuba tanpa kamera: `--demo panel` / `--demo cut`.
 
@@ -56,6 +62,8 @@ serial number. A whole panel or a batch of cut boards is handled at once:
 ![Product profiles](docs/profiles.png)
 
 ![Settings](docs/settings.png)
+
+![Settings → Alerts: hold and alert, hold silently, or ignore each problem](docs/settings-alerts.png)
 
 </details>
 
@@ -231,7 +239,7 @@ python main.py          (or double-click run.bat, or BarcodeCapture.exe)
 | **SN LIST**: **Import… / Missing… / Clear** | The lot's expected SNs (see *SN list*) |
 | **Find** box, or Ctrl+F | Search the capture reports for an SN or panel code (see *Capture report and search*) |
 | **Reconnect** (F5) | Re-opens the camera, e.g. after re-plugging a cable |
-| **Settings** | Output folder, camera, timing, alerts, image quality check, **Open log folder** |
+| **Settings** | **General**: output folder, camera, timing, **Open log folder**. **Alerts**: the banner and sound, and what to do about each problem |
 
 ### What happens automatically
 
@@ -244,7 +252,8 @@ python main.py          (or double-click run.bat, or BarcodeCapture.exe)
 3. If a problem lasts *Alert after* seconds (a board unread, an SN not in the list, a
    blurred picture...), the **red banner** says which board and why, and the app beeps
    every few seconds until it is fixed (click the board, or **Capture anyway**, which
-   saves anyway and records the problem in the report and the log).
+   saves anyway and records the problem in the report and the log). What each kind of
+   problem does is up to you: see *Alerts*.
 4. The same boards are not captured again while they sit there. Take them away for
    *Barcode gone before re-capture* seconds and they can be captured again, as
    `_attempt_2` (nothing is overwritten). If they were captured before, the status says
@@ -350,12 +359,51 @@ report records the quality.
 next good captures teach it again. The normal picture is only as good as the captures it
 was learned from: **if a product's first captures were blurred, blurred is "normal"** and
 is not held. Then press Forget, focus the lens with the focus meter, and capture 5 good
-boards. **Settings → Image quality → Check blur and exposure** turns the check off.
+boards. To capture blurred, dark or bright pictures anyway, set those problems to
+**Ignore** in **Settings → Alerts** (the report still records the quality).
 
 **Updating from 1.4**: since 1.5 the sharpness is measured so that a tilted label is not
 taken for a blurred one. The numbers are on the same scale, but each product's normal
 picture is learned again from its next 5 good boards (until then only the absolute
 limits apply).
+
+## Alerts: what to do about each problem
+
+**Settings → Alerts** lists every problem the app can find and, for each one, what it
+does about it. The choice is the same for every product. The tab's left card,
+**Banner and sound**, is the banner itself: **Alert** (red banner on or off), **Sound**
+(beep while it shows) and **Alert after** (how long a problem must last before it shows);
+switching the banner off makes every problem silent.
+
+| Choice | The capture | The board | Banner and beep | Report and log |
+|---|---|---|---|---|
+| **Hold + alert** (default) | Waits until fixed, or **Capture anyway** | Red | Yes, after *Alert after* | Recorded |
+| **Hold silently** | Waits until fixed, or **Capture anyway** | Red, and the status line says why | No | Recorded |
+| **Ignore** | Goes ahead after the countdown, as if nothing were wrong | Normal colour (an unread board: amber) | No | Recorded, marked `(ignored)` |
+
+| Group | Problem | With **Ignore** |
+|---|---|---|
+| Reading | SN not read | The boards are captured after the countdown; a board still unread is saved as `NOT_READ` |
+| | Two different SNs on one board | The board is saved as `NOT_READ`; both SNs are in the log |
+| | Same SN on more than one board | Both boards are saved under that SN (separate attempts, nothing overwritten) |
+| | Panel code not read | Panel mode: the capture is saved as `NO_PANEL_<first SN>` |
+| | Wrong number of boards | Only when the product sets *Boards in view*: the boards in view are captured |
+| SN list | SN not in the SN list | The board is captured; the report says *In SN list = no* |
+| Image quality | Image blurred / too dark / too bright / overexposed | Captured; the report's *Quality* column still names the problem |
+
+Hover a problem in the tab for when it happens and what Ignore does. **All back to Hold + alert** undoes
+every choice. Ignored problems are written to the report's *Problems* column with
+`(ignored)`, the *Trigger* says `automatic (ignored: Image blurred)`, and the capture's
+`log.txt` lists them. Boards with an ignored problem do not teach the product's normal
+picture.
+
+**Ignoring "SN not read"**: the countdown (*Delay after barcode is read*) is then the
+time the app gives every label to be read, so keep it long enough for the slowest
+board. An SN read just after the capture does not make the same boards a new capture.
+
+A problem added in a later version appears in the tab by itself, set to **Hold +
+alert**. **Updating from 1.5**: *Check blur and exposure* turned off becomes the four
+image problems set to **Ignore**.
 
 ## Capture report and search
 
@@ -409,8 +457,7 @@ any unexpected error with its details. One file per day, the last 30 days are ke
 | Delay after barcode is read | Countdown before the shot |
 | Barcode gone before re-capture | How long the boards must be out of view before they can be captured again |
 | Identical reads required | How many times an SN must be read on a board before it counts |
-| Image quality | **Check blur and exposure**: hold a board that is blurred, too dark or too bright (default on; see *Image quality check*) |
-| Alert / Sound / Alert after | The red banner, its beep, and how long a problem must last before it shows |
+| **Alerts** tab | The red banner, its beep, *Alert after*, and Hold + alert / Hold silently / Ignore for each problem (see *Alerts*) |
 | Show every barcode | Draws every code, not just the SNs: a setup aid for writing profile rules |
 | **Open log folder** | Opens `logs\` (see *Log*) |
 
@@ -511,8 +558,8 @@ focus meter), and capture 5 good boards.
 
 **A board shows BLURRED / TOO DARK but looks fine**: the normal picture was learned
 under a different focus or light. Press **Forget** in Profiles… so it is learned again,
-and check the lens with the focus meter (zoom in). As a last resort, turn off
-**Settings → Check blur and exposure**.
+and check the lens with the focus meter (zoom in). As a last resort, set that problem
+to **Ignore** in **Settings → Alerts**.
 
 **Amber "The capture report is open in another program"**: close the report in Excel;
 the waiting rows are written within 20 seconds. To look at today's report while
@@ -529,7 +576,7 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
-The suite (459 tests) needs no hardware and no display, and runs on Windows on every
+The suite (480 tests) needs no hardware and no display, and runs on Windows on every
 push (GitHub Actions, before the .exe is built). Board finding, numbering, rules,
 tracking, the capture logic and saving run on synthetic boards drawn by
 `synthetic_boards.py`; the window is driven end to end with a stage camera. The Hikrobot

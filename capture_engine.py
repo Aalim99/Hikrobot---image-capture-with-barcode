@@ -17,6 +17,11 @@ has been empty for `lost_reset` seconds. That is what lets the same boards be
 captured again later as a new attempt_N for a genuine re-scan, without
 spamming attempts while they just sit there.
 
+A scene whose gaps are set to Ignore (an unread SN, a missing panel code;
+see alerts.py) can be captured with them. An SN read a moment later fills
+the gap but does not make it new boards: such a scene counts as captured
+already (see _filled_in).
+
 A scene that stays incomplete for `alert_delay` seconds turns into an
 "attention" status, which the UI shows as the red alert banner.
 
@@ -32,6 +37,16 @@ COUNTDOWN = "COUNTDOWN"
 FLASH_SECONDS = 2.5
 STALE_OBSERVATION_SECONDS = 5.0   # a scan result older than this is no longer trusted
 EMPTY_SCENE = Scene()
+
+
+def _filled_in(key, captured) -> bool:
+    """`key` is the `captured` scene, or that scene with gaps filled in since
+    (a panel code or SNs read after the capture): the same boards."""
+    if key is None or captured is None:
+        return False
+    (panel, sns), (old_panel, old_sns) = key, captured
+    return (len(sns) == len(old_sns) and old_panel in ("", panel)
+            and all(old == new or old.startswith("?") for new, old in zip(sns, old_sns)))
 
 
 @dataclass(frozen=True)
@@ -180,8 +195,11 @@ class CaptureEngine:
             if ready is None:
                 self._cancel_countdown()
                 return self._incomplete(now, scene)
+            if _filled_in(ready, self.last_captured_key):
+                self._cancel_countdown()
+                return Tick(Status("already", scene))
 
-            if ready != self.current_key and ready != self.last_captured_key:
+            if ready != self.current_key:
                 self._start_countdown(ready, now)
 
             remaining = self.countdown_end - now
@@ -193,7 +211,7 @@ class CaptureEngine:
                                fraction=1 - remaining / max(self.capture_delay, 0.001)))
 
         # WATCHING
-        if ready is not None and not blocked and ready != self.last_captured_key:
+        if ready is not None and not blocked and not _filled_in(ready, self.last_captured_key):
             self._start_countdown(ready, now)
             return Tick(Status("countdown", scene, remaining=self.capture_delay, fraction=0.0))
 

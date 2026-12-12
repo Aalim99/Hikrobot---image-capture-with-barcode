@@ -24,7 +24,7 @@ DEFAULT_SETTINGS = {
     "alert_sound": True,          # ...and a beep
     "alert_delay_seconds": 2.0,   # how long a problem must last before the alert
     "show_all_barcodes": False,   # draw every code, not just the chosen SNs (for setting up rules)
-    "quality_check": True,        # hold the capture when a board's picture is blurred / too dark / too bright
+    "alert_modes": {},            # per kind of problem: "alert" | "hold" | "ignore" (see alerts.py; unset = "alert")
     "active_profile": "",
     "roi": None,                  # legacy: the scan area now lives in the product profile
 }

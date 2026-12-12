@@ -28,6 +28,7 @@ from PySide6.QtGui import QColor, QFontMetricsF, QImage, QPainter, QPainterPath,
 from PySide6.QtWidgets import QWidget
 
 import roi as roi_mod
+from alerts import kind_of
 from board_checks import issue_text
 from ui.theme import C, mono, qcolor, sans
 from viewport import STEP, Viewport
@@ -47,6 +48,16 @@ CURSORS = {
 
 BOARD_COLOURS = {"read": "ok", "manual": "warn", "none": "err", "conflict": "err"}
 BOARD_INK = {"ok": "#04210f", "warn": "#2a1c00", "err": "#ffffff", "accent": "#06121f"}
+
+
+def board_colour(board) -> str:
+    """Red while the board holds the capture; amber when it has no SN but
+    that is set to Ignore (Settings -> Alerts); else by where its SN came from."""
+    if board.needs_operator:
+        return "err"
+    if board.source in ("none", "conflict"):
+        return "warn"
+    return BOARD_COLOURS.get(board.source, "err")
 
 
 class VideoView(QWidget):
@@ -540,12 +551,12 @@ class VideoView(QWidget):
             return
         visible = self._visible_rect(rect)
         for board in self._scene.boards:
-            colour = "err" if board.issues else BOARD_COLOURS.get(board.source, "err")
+            colour = board_colour(board)
             if board.box is not None:
                 points = [self._to_screen(x, y, rect) for x, y in board.box.corners]
                 if not QPolygonF(points).boundingRect().intersects(visible):
                     continue      # zoomed in elsewhere: no label floating over empty space
-                if board.source in ("none", "conflict") or board.issues:
+                if board.needs_operator:
                     fill = QPainterPath()
                     fill.addPolygon(QPolygonF(points))
                     painter.fillPath(fill, qcolor("err", 55))
@@ -589,8 +600,11 @@ class VideoView(QWidget):
             self._chip(painter, f"PANEL  {self._scene.panel}", visible.left() + 10, visible.top() + 10,
                        "accent", BOARD_INK["accent"], bounds=visible, font=mono(11, 700))
         elif self._panel_required and not self._scene.empty:
+            ignored = any(kind_of(p) == "panel_not_read" for p in self._scene.ignored)
+            colour = "warn" if ignored else "err"
             self._panel_chip = self._chip(painter, "PANEL CODE NOT READ - click to enter", visible.left() + 10,
-                                          visible.top() + 10, "err", "#ffffff", bounds=visible, font=sans(10, 800))
+                                          visible.top() + 10, colour, BOARD_INK[colour], bounds=visible,
+                                          font=sans(10, 800))
 
     def _paint_detections(self, painter, rect):
         fw, fh = self._frame_size

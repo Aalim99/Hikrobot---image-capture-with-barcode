@@ -3,6 +3,7 @@ from PySide6.QtCore import QEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog
 
+import alerts
 import config
 import hik_camera
 from ui.settings_dialog import SettingsDialog
@@ -90,15 +91,17 @@ def test_values_reflect_the_edited_fields(fake, make_dialog):
     dialog.alerts_enabled.setChecked(False)
     dialog.alert_delay.setValue(4.5)
     dialog.show_all.setChecked(True)
-    dialog.quality_check.setChecked(False)
+    blurred = dialog.alert_modes["blurred"]
+    blurred.setCurrentIndex(blurred.findData(alerts.IGNORE))
 
     assert dialog.values() == {
         "output_dir": "D:/Boards", "image_format": "png", "jpeg_quality": 80, "camera_serial": "",
         "exposure_auto": False, "exposure_us": 4500.0, "gain_auto": False, "gain_db": 6.5,
         "white_balance": "auto", "gamma_override": True, "gamma": 2.2,
         "acquisition_fps": 12.0, "capture_delay_seconds": 2.5,
-        "barcode_lost_reset_seconds": 3.0, "barcode_stable_reads": 4, "quality_check": False,
+        "barcode_lost_reset_seconds": 3.0, "barcode_stable_reads": 4,
         "alerts_enabled": False, "alert_sound": True, "alert_delay_seconds": 4.5, "show_all_barcodes": True,
+        "alert_modes": {**{kind.key: alerts.ALERT for kind in alerts.KINDS}, "blurred": alerts.IGNORE},
     }
     assert set(dialog.values()) <= set(config.DEFAULT_SETTINGS)   # nothing unknown leaks into settings.json
 
@@ -195,13 +198,51 @@ def test_alert_sound_and_delay_follow_the_alert_switch(fake, make_dialog):
     assert not dialog.alert_sound.isEnabled() and not dialog.alert_delay.isEnabled()
 
 
-def test_every_checkbox_label_fits(fake, make_dialog):
+@pytest.mark.parametrize("tab", [0, 1], ids=["general", "alerts"])
+def test_every_checkbox_label_fits(fake, make_dialog, tab):
     from PySide6.QtWidgets import QCheckBox
 
     dialog = make_dialog(None, settings())
+    dialog.tabs.setCurrentIndex(tab)
     dialog.show()
     QApplication.processEvents()
     boxes = [b for b in dialog.findChildren(QCheckBox) if b.isVisible()]
-    assert dialog.quality_check in boxes
+    assert (dialog.show_all if tab == 0 else dialog.alerts_enabled) in boxes
     cut = [b.text() for b in boxes if b.width() < b.sizeHint().width()]
     assert cut == []
+
+
+# ---------- the Alerts tab ----------
+
+def test_the_alerts_tab_has_a_choice_for_every_kind_of_problem(fake, make_dialog):
+    from PySide6.QtWidgets import QComboBox, QLabel
+
+    dialog = make_dialog(None, settings())
+    assert dialog.tabs.tabText(1) == "Alerts"
+    assert list(dialog.alert_modes) == [kind.key for kind in alerts.KINDS]
+    page = dialog.tabs.widget(1)
+    labels = {label.text() for label in page.findChildren(QLabel)}
+    assert {kind.label for kind in alerts.KINDS} <= labels
+    for combo in dialog.alert_modes.values():
+        assert isinstance(combo, QComboBox) and combo.parent() is not None
+        assert [combo.itemData(i) for i in range(combo.count())] == list(alerts.MODES)
+        assert [combo.itemText(i) for i in range(combo.count())] == ["Hold + alert", "Hold silently", "Ignore"]
+        assert combo.currentData() == alerts.ALERT
+
+
+def test_the_saved_choices_show_up_and_can_be_put_back(fake, make_dialog):
+    dialog = make_dialog(None, settings(alert_modes={"blurred": "ignore", "not_in_list": "hold"}))
+    assert dialog.alert_modes["blurred"].currentData() == alerts.IGNORE
+    assert dialog.alert_modes["not_in_list"].currentData() == alerts.HOLD
+    assert dialog.alert_modes["sn_not_read"].currentData() == alerts.ALERT
+    from PySide6.QtWidgets import QPushButton
+
+    reset = next(b for b in dialog.tabs.widget(1).findChildren(QPushButton) if b.text() == "All back to Hold + alert")
+    reset.click()
+    assert set(dialog.values()["alert_modes"].values()) == {alerts.ALERT}
+
+
+def test_the_old_image_quality_switch_shows_as_ignore(fake, make_dialog):
+    dialog = make_dialog(None, settings(quality_check=False))
+    assert {dialog.alert_modes[k].currentData() for k in alerts.IMAGE_KINDS} == {alerts.IGNORE}
+    assert dialog.alert_modes["sn_not_read"].currentData() == alerts.ALERT

@@ -5,13 +5,16 @@ scene the operator sees (like the outline buffer):
   * blurred, too_dark, too_bright, overexposed
                   the board's picture is not good enough (see quality.py)
 
-A board with an issue is a problem: the scene is not complete, so
-auto-capture waits and the alert follows after the usual delay. 'Capture
-anyway' still saves it, and the report records why it was held.
+A board with an issue is a problem (alerts.Problem, of the issue's kind):
+the scene is not complete, so auto-capture waits and the alert follows after
+the usual delay, unless Settings -> Alerts says otherwise for that kind (see
+alerts.apply). 'Capture anyway' still saves it, and the report records why
+it was held.
 """
 from dataclasses import replace
 
 import quality
+from alerts import Problem
 
 ISSUE_LABELS = {
     "not_in_list": "NOT IN LIST",
@@ -28,8 +31,9 @@ def issue_text(issues) -> str:
 
 
 def quality_text(board) -> str:
-    """A board's image-quality issues for files, "ok" when measured without any, "" when not measured."""
-    found = [i for i in board.issues if i in IMAGE_ISSUES]
+    """A board's image-quality issues for files (held or set to Ignore), "ok"
+    when measured without any, "" when not measured."""
+    found = [i for i in board.issues + board.ignored if i in IMAGE_ISSUES]
     return ", ".join(found) or ("ok" if board.quality is not None else "")
 
 
@@ -46,11 +50,12 @@ def apply(scene, sn_list=None, quality_ref=None, quality_on=False):
             in_list = sn_list.contains(board.sn)
             if not in_list:
                 issues += ("not_in_list",)
-                added.append(f"Board {board.number}: SN {board.sn} is not in the SN list ({sn_list.name})")
+                added.append(Problem("not_in_list", f"Board {board.number}: SN {board.sn} is not in the SN list "
+                                                    f"({sn_list.name})", board.number))
         if quality_on:
             for issue in quality.issues(board.quality, quality_ref):
                 issues += (issue,)
-                added.append(f"Board {board.number}: {quality.MESSAGES[issue]}")
+                added.append(Problem(issue, f"Board {board.number}: {quality.MESSAGES[issue]}", board.number))
         if issues != board.issues or in_list != board.in_list:
             board = replace(board, in_list=in_list, issues=issues)
         boards.append(board)

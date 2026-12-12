@@ -1,5 +1,10 @@
-"""Settings dialog. Returns the edited values; the main window applies them."""
-from PySide6.QtCore import QTimer, QUrl
+"""Settings dialog. Returns the edited values; the main window applies them.
+
+Two tabs: General (saving, auto-capture, camera) and Alerts (the banner and
+beep, and what to do about each kind of problem: one row per alerts.KINDS
+entry, so a new kind of alert shows up here by itself).
+"""
+from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -12,13 +17,17 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QGridLayout,
     QPushButton,
     QSpinBox,
+    QTabWidget,
     QVBoxLayout,
+    QWidget,
 )
 
 from shiboken6 import isValid
 
+import alerts
 import hik_camera
 from app_paths import app_dir
 from ui.sizing import fit_to_content
@@ -78,6 +87,13 @@ def _spin(low, high, value, decimals=None, step=None, suffix=""):
     box.setSuffix(suffix)
     box.setFixedWidth(150)
     return box
+
+
+def _show_mode(combo):
+    """A choice other than the default stands out (the theme colours by 'mode')."""
+    combo.setProperty("mode", combo.currentData())
+    combo.style().unpolish(combo)
+    combo.style().polish(combo)
 
 
 class SettingsDialog(QDialog):
@@ -186,43 +202,29 @@ class SettingsDialog(QDialog):
         form.addRow("Barcode gone before re-capture", self.lost_reset)
         self.stable_reads = _spin(1, 10, int(settings["barcode_stable_reads"]))
         form.addRow("Identical reads required", self.stable_reads)
-        self.quality_check = QCheckBox("Check blur and exposure")
-        self.quality_check.setChecked(bool(settings.get("quality_check", True)))
-        self.quality_check.setToolTip("Wait, and raise the alert, while a board is blurred, too dark or too bright.\n"
-                                      "Judged against this product's normal picture, learned from good captures.")
-        form.addRow("Image quality", self.quality_check)
-
-        # ---- alerts ----
-        alerts, form, alerts_box = _section("Operator alerts")
-        self.alerts_enabled = QCheckBox("Red banner when boards need the operator")
-        self.alerts_enabled.setChecked(bool(settings.get("alerts_enabled", True)))
-        form.addRow("Alert", self.alerts_enabled)
-        self.alert_sound = QCheckBox("Beep while the alert is showing")
-        self.alert_sound.setChecked(bool(settings.get("alert_sound", True)))
-        form.addRow("Sound", self.alert_sound)
-        self.alert_delay = _spin(0, 30, float(settings.get("alert_delay_seconds", 2.0)), decimals=1, step=0.5, suffix=" s")
-        form.addRow("Alert after", self.alert_delay)
         self.show_all = QCheckBox("Show every barcode, not just the SNs")
         self.show_all.setChecked(bool(settings.get("show_all_barcodes", False)))
         form.addRow("Setup aid", self.show_all)
-        self.alerts_enabled.toggled.connect(lambda on: (self.alert_sound.setEnabled(on), self.alert_delay.setEnabled(on)))
-        self.alert_sound.setEnabled(self.alerts_enabled.isChecked())
-        self.alert_delay.setEnabled(self.alerts_enabled.isChecked())
 
-        # two columns: Saving + Auto-capture on the left, Camera on the right
-        columns = QHBoxLayout()
+        # General tab, two columns: Saving + Auto-capture on the left, Camera on the right
+        general = QWidget()
+        columns = QHBoxLayout(general)
+        columns.setContentsMargins(0, 12, 0, 0)
         columns.setSpacing(14)
         left, right = QVBoxLayout(), QVBoxLayout()
         left.setSpacing(14)
         left.addWidget(saving)
         left.addWidget(auto)
-        left.addWidget(alerts)
         left.addStretch()
         right.addWidget(camera)
         right.addStretch()
         columns.addLayout(left, 1)
         columns.addLayout(right, 1)
-        root.addLayout(columns)
+
+        self.tabs = QTabWidget()
+        self.tabs.addTab(general, "General")
+        self.tabs.addTab(self._alerts_tab(settings), "Alerts")
+        root.addWidget(self.tabs)
 
         # ---- buttons ----
         buttons = QHBoxLayout()
@@ -255,6 +257,84 @@ class SettingsDialog(QDialog):
         if self._on_balance_once is None:
             self.balance_btn.setEnabled(False)
         fit_to_content(self, MIN_WIDTH)
+
+    def _alerts_tab(self, settings):
+        page = QWidget()
+        columns = QHBoxLayout(page)
+        columns.setContentsMargins(0, 12, 0, 0)
+        columns.setSpacing(14)
+
+        # ---- the banner and the beep ----
+        banner, form, banner_box = _section("Banner and sound")
+        self.alerts_enabled = QCheckBox("Red banner when boards need the operator")
+        self.alerts_enabled.setChecked(bool(settings.get("alerts_enabled", True)))
+        form.addRow("Alert", self.alerts_enabled)
+        self.alert_sound = QCheckBox("Beep while the alert is showing")
+        self.alert_sound.setChecked(bool(settings.get("alert_sound", True)))
+        form.addRow("Sound", self.alert_sound)
+        self.alert_delay = _spin(0, 30, float(settings.get("alert_delay_seconds", 2.0)), decimals=1, step=0.5, suffix=" s")
+        form.addRow("Alert after", self.alert_delay)
+        self.alerts_enabled.toggled.connect(lambda on: (self.alert_sound.setEnabled(on), self.alert_delay.setEnabled(on)))
+        self.alert_sound.setEnabled(self.alerts_enabled.isChecked())
+        self.alert_delay.setEnabled(self.alerts_enabled.isChecked())
+        banner_box.addWidget(_note("These apply to every problem set to 'Hold + alert'. "
+                                   "Switching the banner off makes all of them silent."))
+        for mode in alerts.MODES:
+            banner_box.addWidget(_note(f"{alerts.MODE_LABELS[mode]}: {alerts.MODE_TIPS[mode]}"))
+
+        # ---- one row per kind of problem ----
+        problems, _, problems_box = _section("What to do about each problem")
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(16)
+        grid.setVerticalSpacing(8)
+        modes = alerts.modes_from(settings)
+        self.alert_modes = {}
+        row, group = 0, None
+        for kind in alerts.KINDS:
+            if kind.group != group:
+                group = kind.group
+                caption = QLabel(group.upper())
+                caption.setObjectName("caption")
+                grid.addWidget(caption, row, 0, 1, 2)
+                row += 1
+            label = QLabel(kind.label)
+            label.setToolTip(kind.explains)
+            combo = QComboBox()
+            for mode in alerts.MODES:
+                combo.addItem(alerts.MODE_LABELS[mode], mode)
+                combo.setItemData(combo.count() - 1, alerts.MODE_TIPS[mode], Qt.ToolTipRole)
+            combo.setCurrentIndex(combo.findData(modes[kind.key]))
+            combo.setToolTip(kind.explains)
+            _show_mode(combo)
+            combo.currentIndexChanged.connect(lambda _=0, c=combo: _show_mode(c))
+            grid.addWidget(label, row, 0)
+            grid.addWidget(combo, row, 1)
+            self.alert_modes[kind.key] = combo
+            row += 1
+        grid.setColumnStretch(0, 1)
+        problems_box.addLayout(grid)
+        reset = QPushButton("All back to Hold + alert")
+        reset.setProperty("variant", "ghost")
+        reset.clicked.connect(self._reset_alert_modes)
+        problems_box.addWidget(_note("Hover a problem for when it happens and what Ignore does. "
+                                     "Ignored problems are still written to the report and the log."))
+        buttons = _row(reset)
+        buttons.addStretch()
+        problems_box.addLayout(buttons)
+
+        left = QVBoxLayout()
+        left.addWidget(banner)
+        left.addStretch()
+        right = QVBoxLayout()
+        right.addWidget(problems)
+        right.addStretch()
+        columns.addLayout(left, 1)
+        columns.addLayout(right, 1)
+        return page
+
+    def _reset_alert_modes(self):
+        for combo in self.alert_modes.values():
+            combo.setCurrentIndex(combo.findData(alerts.ALERT))
 
     def _format_changed(self):
         self.jpeg_quality.setEnabled(self.image_format.currentData() == "jpg")
@@ -322,8 +402,8 @@ class SettingsDialog(QDialog):
             "capture_delay_seconds": float(self.delay.value()),
             "barcode_lost_reset_seconds": float(self.lost_reset.value()),
             "barcode_stable_reads": int(self.stable_reads.value()),
-            "quality_check": self.quality_check.isChecked(),
             "alerts_enabled": self.alerts_enabled.isChecked(),
+            "alert_modes": {key: combo.currentData() for key, combo in self.alert_modes.items()},
             "alert_sound": self.alert_sound.isChecked(),
             "alert_delay_seconds": float(self.alert_delay.value()),
             "show_all_barcodes": self.show_all.isChecked(),

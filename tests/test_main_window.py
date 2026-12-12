@@ -18,6 +18,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 
 import openpyxl
 
+import alerts
 import capture_report
 import config
 import quality
@@ -30,6 +31,7 @@ from profiles import Profile, ProfileStore
 from roi import Roi
 from synthetic_boards import PCB, cut_scene, panel_scene
 from ui.main_window import MainWindow
+from ui.video_view import board_colour
 from ui.theme import STYLESHEET
 
 SIX = [str(12349500 + i) for i in range(6)]
@@ -874,14 +876,96 @@ def test_a_dark_picture_holds_the_capture(cut_rig):
     assert win.session_count == 1
 
 
-def test_with_the_quality_check_off_a_blurred_board_is_captured(cut_rig):
+def test_the_old_quality_switch_off_now_means_ignore(cut_rig):
     win = cut_rig.win
     image, truth = capture_good_boards(cut_rig)
-    win.settings["quality_check"] = False
+    win.settings["quality_check"] = False           # saved by a version before Settings -> Alerts
     take_away(cut_rig)
     cut_rig.show(blur_board(image, truth[1]))
     assert wait_until(lambda: win.session_count == 2)
-    assert report_rows(cut_rig)[7]["Quality"] == "ok"   # measured, but not judged
+    row = report_rows(cut_rig)[7]
+    assert (row["Quality"], row["Trigger"]) == ("blurred", "automatic (ignored: Image blurred)")
+    assert row["Problems"] == f"Board 2: {quality.MESSAGES['blurred']} (ignored)"
+
+
+# ---------- what to do about each problem (Settings -> Alerts) ----------
+
+def test_a_blur_set_to_ignore_is_captured_and_still_recorded(cut_rig):
+    win = cut_rig.win
+    image, truth = capture_good_boards(cut_rig)
+    win._apply_settings({"alert_modes": {"blurred": alerts.IGNORE}})
+    take_away(cut_rig)
+    cut_rig.show(blur_board(image, truth[1]))
+    assert wait_until(lambda: win.session_count == 2)
+    assert not win.alert.isVisible() and ("beep", ()) not in cut_rig.boxes
+    rows = report_rows(cut_rig)[6:]
+    assert [r["Quality"] for r in rows] == ["ok", "blurred", "ok", "ok", "ok", "ok"]
+    assert rows[1]["Problems"] == f"Board 2: {quality.MESSAGES['blurred']} (ignored)"
+    assert {r["Trigger"] for r in rows} == {"automatic (ignored: Image blurred)"}
+    log = (cut_rig.captures / f"BATCH_{SIX[0]}" / "log.txt").read_text(encoding="utf-8")
+    assert "Problems set to Ignore (Settings -> Alerts): Board 2: image blurred" in log
+    assert win.profile.quality_ref["samples"] == 11, "the blurred board does not teach the reference"
+    assert config.load_settings()["alert_modes"] == {"blurred": "ignore"}
+
+
+def test_a_blur_set_to_hold_silently_holds_without_banner_or_beep(cut_rig):
+    win = cut_rig.win
+    image, truth = capture_good_boards(cut_rig)
+    win._apply_settings({"alert_modes": {"blurred": alerts.HOLD}})
+    take_away(cut_rig)
+    cut_rig.show(blur_board(image, truth[1]))
+    assert wait_until(lambda: cut_rig.status() == "attention")
+    pump(800)                                          # well past the alert delay
+    assert not win.alert.isVisible() and ("beep", ()) not in cut_rig.boxes
+    assert win.session_count == 1, "the capture is still held"
+    board2 = next(b for b in win._scene.boards if b.number == 2)
+    assert board2.issues == ("blurred",) and board_colour(board2) == "err"
+    assert "image blurred" in win.detail_label.text()
+
+    win.anyway_btn.click()
+    assert wait_until(lambda: win.session_count == 2)
+    row = report_rows(cut_rig)[7]
+    assert (row["Problems"], row["Trigger"]) == (f"Board 2: {quality.MESSAGES['blurred']}",
+                                                 "capture anyway (operator)")
+
+
+def test_an_unread_sn_set_to_ignore_is_captured_as_not_read_once(cut_rig):
+    win = cut_rig.win
+    win._apply_settings({"alert_modes": {"sn_not_read": alerts.IGNORE}})
+    image, _ = cut_scene(SIX, size=SIZE, unreadable=(SIX[2],), angles=[0] * 6)
+    cut_rig.show(image)
+    cut_rig.arm()
+    assert wait_until(lambda: win.session_count == 1)
+    board3 = next(b for b in win._scene.boards if b.number == 3)
+    assert board3.sn is None and not board3.needs_operator and board_colour(board3) == "warn"
+    assert not win.alert.isVisible() and ("beep", ()) not in cut_rig.boxes
+    assert (cut_rig.captures / f"BATCH_{SIX[0]}" / f"BATCH_{SIX[0]}_attempt_1_03_NOT_READ.jpg").exists()
+    row = report_rows(cut_rig)[2]
+    assert (row["SN"], row["SN source"], row["Trigger"]) == ("", "not read", "automatic (ignored: SN not read)")
+    assert row["Problems"] == "Board 3: SN not read - click it to enter (ignored)"
+    pump(1000)
+    assert win.session_count == 1, "the same boards are not captured again"
+
+
+def test_boards_not_in_the_list_set_to_ignore_are_captured_without_asking(cut_rig, monkeypatch):
+    win = cut_rig.win
+    import_list(cut_rig, monkeypatch, SIX[:5])
+    win._apply_settings({"alert_modes": {"not_in_list": alerts.IGNORE}})
+    image, _ = cut_scene(SIX, size=SIZE, angles=[0] * 6)
+    cut_rig.show(image)
+    cut_rig.arm()
+    assert wait_until(lambda: win.session_count == 1)
+    rows = report_rows(cut_rig)
+    assert [r["In SN list"] for r in rows] == ["yes"] * 5 + ["no"]
+    assert rows[5]["Problems"] == f"Board 6: SN {SIX[5]} is not in the SN list (lot_7.xlsx) (ignored)"
+
+    take_away(cut_rig)                                 # a typed single board is not asked about either
+    asked = len([box for box in cut_rig.boxes if box[0] == "question"])
+    win.manual_entry.setText("12349599")
+    win.capture_btn.click()
+    assert wait_until(lambda: win.session_count == 2)
+    assert len([box for box in cut_rig.boxes if box[0] == "question"]) == asked
+    assert report_rows(cut_rig)[-1]["In SN list"] == "no"
 
 
 def test_angled_boards_are_not_judged_blurred_against_straight_ones(cut_rig):

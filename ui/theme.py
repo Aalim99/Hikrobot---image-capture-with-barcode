@@ -102,6 +102,8 @@ QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox {{
 QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus {{ border-color: {C['accent']}; }}
 QLineEdit:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled {{ color: {C['dim']}; }}
 QComboBox::drop-down {{ border: none; width: 24px; }}
+QComboBox[mode="hold"] {{ color: {C['accent']}; border-color: {C['accent_dim']}; }}
+QComboBox[mode="ignore"] {{ color: {C['warn']}; border-color: {C['warn']}; }}
 QComboBox QAbstractItemView {{ background: {C['panel_alt']}; border: 1px solid {C['border']}; selection-background-color: {C['accent_dim']}; }}
 QSpinBox::up-button, QSpinBox::down-button, QDoubleSpinBox::up-button, QDoubleSpinBox::down-button {{ width: 0; border: none; }}
 
@@ -119,6 +121,12 @@ QScrollBar::handle:vertical {{ background: {C['border']}; border-radius: 4px; mi
 QScrollBar::handle:vertical:hover {{ background: {C['panel_hi']}; }}
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
 QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background: transparent; }}
+QTabWidget::pane {{ border: none; }}
+QTabBar {{ qproperty-drawBase: 0; }}
+QTabBar::tab {{ background: transparent; color: {C['muted']}; border: none; border-bottom: 2px solid transparent;
+    padding: 8px 18px; margin-right: 4px; font-weight: 700; }}
+QTabBar::tab:hover {{ color: {C['text']}; }}
+QTabBar::tab:selected {{ color: {C['text']}; border-bottom-color: {C['accent']}; }}
 QCheckBox {{ spacing: 8px; }}
 QCheckBox::indicator {{ width: 18px; height: 18px; border-radius: 5px; border: 1px solid {C['border']}; background: {C['panel_alt']}; }}
 QCheckBox::indicator:checked {{ background: {C['accent']}; border-color: {C['accent']}; }}

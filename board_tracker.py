@@ -20,6 +20,7 @@ import numpy as np
 
 import board_geometry
 import quality as quality_mod
+from alerts import Problem
 from board_layout import reading_order
 
 QUALITY_SCANS = 3      # a board's image quality is the median of its last few scans
@@ -37,6 +38,13 @@ class SceneBoard:
     in_list: bool | None = None    # SN in the product's SN list (None = no list, or no SN)
     issues: tuple = ()             # board_checks issue names, e.g. ("not_in_list", "blurred")
     quality: object = None         # quality.Quality (median of the last scans), or None
+    ignored: tuple = ()            # alert kinds on this board set to Ignore (alerts.apply): recorded, not held
+
+    @property
+    def needs_operator(self) -> bool:
+        """Something on this board holds the capture: shown red, offered for a click."""
+        return bool(self.issues) or (self.source == "none" and "sn_not_read" not in self.ignored) or (
+            self.source == "conflict" and "sn_conflict" not in self.ignored)
 
 
 @dataclass(frozen=True)
@@ -44,10 +52,11 @@ class Scene:
     boards: tuple = ()
     panel: str | None = None
     panel_source: str = "none"     # "read" | "manual" | "none" | "off"
-    problems: tuple = ()
+    problems: tuple = ()           # alerts.Problem: what holds the capture
     complete: bool = False
     key: tuple | None = None       # identity of what would be captured; None = nothing in view
     strategy: str = "codes"
+    ignored: tuple = ()            # alerts.Problem set to Ignore: they hold nothing, but are recorded
 
     @property
     def empty(self) -> bool:
@@ -198,16 +207,18 @@ class BoardTracker:
         problems = []
         for board in boards:
             if board.source == "none":
-                problems.append(f"Board {board.number}: SN not read - click it to enter")
+                problems.append(Problem("sn_not_read", f"Board {board.number}: SN not read - click it to enter",
+                                        board.number))
             elif board.source == "conflict":
-                problems.append(f"Board {board.number}: two different SNs read ({' / '.join(board.candidates)})")
+                problems.append(Problem("sn_conflict", f"Board {board.number}: two different SNs read "
+                                                       f"({' / '.join(board.candidates)})", board.number))
         sns = [b.sn for b in boards if b.sn]
         for dup in sorted({sn for sn in sns if sns.count(sn) > 1}):
-            problems.append(f"SN {dup} appears on more than one board")
+            problems.append(Problem("sn_duplicate", f"SN {dup} appears on more than one board"))
         if boards and panel_required and not panel:
-            problems.append("Panel barcode not read - click 'Enter panel code'")
+            problems.append(Problem("panel_not_read", "Panel barcode not read - click 'Enter panel code'"))
         if boards and expected_boards and len(boards) != expected_boards:
-            problems.append(f"Expected {expected_boards} boards, found {len(boards)}")
+            problems.append(Problem("board_count", f"Expected {expected_boards} boards, found {len(boards)}"))
 
         complete = bool(boards) and not problems
         key = None

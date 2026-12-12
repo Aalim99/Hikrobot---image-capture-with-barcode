@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+import alerts
 import app_log
 import board_checks
 import board_geometry
@@ -45,7 +46,7 @@ from ui.search_dialog import SearchDialog
 from ui.settings_dialog import SettingsDialog
 from ui.sn_list_dialog import MissingDialog
 from ui.theme import C, mono, pill_style, sans
-from ui.video_view import VideoView
+from ui.video_view import VideoView, board_colour
 from ui.workers import SaveSignals, SceneSaveTask, VisionWorker
 from version import __version__
 
@@ -72,7 +73,6 @@ PILLS = {
     "unreadable": ("BARCODE UNREADABLE", "warn", "dim"),
     "watching": ("WATCHING", "accent", "dim"),
 }
-SOURCE_COLOURS = {"read": "ok", "manual": "warn", "none": "err", "conflict": "err"}
 
 
 def _card():
@@ -573,7 +573,8 @@ class MainWindow(QMainWindow):
     def _render_boards(self):
         scene = self._scene
         expected = self.profile.expected_boards
-        signature = (tuple((b.number, b.track_id, b.sn, b.source, b.issues) for b in scene.boards), expected)
+        signature = (tuple((b.number, b.track_id, b.sn, b.source, b.issues, b.ignored) for b in scene.boards),
+                     expected)
         if signature == self._boards_signature:
             return
         self._boards_signature = signature
@@ -593,7 +594,7 @@ class MainWindow(QMainWindow):
             return
         first_problem = None
         for board in scene.boards[:24]:
-            colour = "err" if board.issues else SOURCE_COLOURS.get(board.source, "err")
+            colour = board_colour(board)
             text = board.sn or ("two SNs read - click" if board.source == "conflict" else "NOT READ - click to enter")
             tag = {"read": "", "manual": "typed", "none": "", "conflict": ""}[board.source]
             if board.issues:
@@ -609,7 +610,7 @@ class MainWindow(QMainWindow):
                 f"QPushButton:hover {{ background: {C['panel_hi']}; }}")
             button.clicked.connect(lambda _=False, tid=board.track_id: self._edit_board(tid))
             self.boards_box.addWidget(button)
-            if first_problem is None and (board.issues or board.source in ("none", "conflict")):
+            if first_problem is None and board.needs_operator:
                 first_problem = button
         if len(scene.boards) > 24:
             more = QLabel(f"… and {len(scene.boards) - 24} more")
@@ -721,8 +722,9 @@ class MainWindow(QMainWindow):
 
     def _render_alert(self, status):
         """The red banner (and beep) when the boards need the operator."""
-        show = status.kind == "attention" and bool(self.settings["alerts_enabled"])
-        problems = status.problems if show else ()
+        problems = alerts.alerting(status.problems, self.alert_modes)   # not the ones set to 'Hold silently'
+        show = status.kind == "attention" and bool(self.settings["alerts_enabled"]) and bool(problems)
+        problems = problems if show else ()
         if problems == self._shown_alert:
             return
         starting = show and not self._shown_alert
@@ -739,7 +741,7 @@ class MainWindow(QMainWindow):
         if len(problems) > 3:
             lines.append(f"… and {len(problems) - 3} more")
         self.alert_text.setText("\n".join(lines))
-        self.alert_panel_btn.setVisible(any("Panel" in p for p in problems))
+        self.alert_panel_btn.setVisible(any(alerts.kind_of(p) == "panel_not_read" for p in problems))
         self.alert.show()
         if self.settings["alert_sound"]:
             if starting:
@@ -789,8 +791,8 @@ class MainWindow(QMainWindow):
     def _refresh_scene(self, now, raw_detected=True, unreadable=False):
         scene = self.tracker.scene(self.profile.panel_enabled, self.profile.expected_boards)
         scene = with_buffer(scene, self.profile.outline_buffer)
-        self._scene = board_checks.apply(scene, self.sn_list, self.profile.quality_ref,
-                                         bool(self.settings.get("quality_check", True)))
+        scene = board_checks.apply(scene, self.sn_list, self.profile.quality_ref, quality_on=True)
+        self._scene = alerts.apply(scene, self.alert_modes)
         self.view.set_scene(self._scene, self.profile.panel_enabled)
         self._render_boards()
         self.engine.observe(now, self._scene, raw_detected, unreadable)
@@ -848,7 +850,9 @@ class MainWindow(QMainWindow):
         self._render_alert(tick.status)
         self._update_live_chip(now)
         if tick.capture is not None:
-            self._request_capture(tick.capture, "automatic (every board read)")
+            ignored = sorted({alerts.BY_KEY[p.kind].label for p in tick.capture.ignored})
+            self._request_capture(tick.capture, f"automatic (ignored: {', '.join(ignored)})" if ignored
+                                  else "automatic (every board read)")
 
     def _log_camera_state(self):
         connected = bool(self.camera.connected)
@@ -859,6 +863,11 @@ class MainWindow(QMainWindow):
         elif self._camera_connected:
             LOG.warning("Camera disconnected: %s", self.camera.error or "no reason given")
         self._camera_connected = connected
+
+    @property
+    def alert_modes(self) -> dict:
+        """What to do about each kind of problem (Settings -> Alerts)."""
+        return alerts.modes_from(self.settings)
 
     def _blocked_reason(self):
         if not self.camera.connected:
@@ -888,7 +897,8 @@ class MainWindow(QMainWindow):
 
     def _learn_quality(self, scene):
         """Boards of this capture with nothing wrong teach the product's normal picture."""
-        good = [b.quality for b in scene.boards if b.quality is not None and b.sn and not b.issues]
+        good = [b.quality for b in scene.boards
+                if b.quality is not None and b.sn and not b.issues and not b.ignored]
         if good:
             self.profile.quality_ref = quality.learn(good, self.profile.quality_ref)
             self.profiles.save()
@@ -911,9 +921,10 @@ class MainWindow(QMainWindow):
             "Scan area": self._scan_area_text(),
             "Capture delay": f"{self.settings['capture_delay_seconds']:.1f} s",
         }
-        LOG.info("Capture: %s; %d boards (%s)%s", trigger, len(scene.boards),
+        LOG.info("Capture: %s; %d boards (%s)%s%s", trigger, len(scene.boards),
                  ", ".join(b.sn or f"#{b.number} not read" for b in scene.boards),
-                 f"; problems: {' | '.join(scene.problems)}" if scene.problems else "")
+                 f"; problems: {' | '.join(scene.problems)}" if scene.problems else "",
+                 f"; ignored: {' | '.join(scene.ignored)}" if scene.ignored else "")
         self.pool.start(SceneSaveTask(self.save_signals, self.settings["output_dir"], scene, frame, panel_mode,
                                       details, self.settings["jpeg_quality"], self.settings["image_format"],
                                       report=self.report, product=self.profile.name, trigger=trigger))
@@ -1070,7 +1081,8 @@ class MainWindow(QMainWindow):
         if blocked:
             self._modal(lambda: QMessageBox.critical(self, "Capture failed", f"Cannot capture: {blocked}."))
             return
-        if self.sn_list is not None and not self.sn_list.contains(sn):
+        if (self.sn_list is not None and not self.sn_list.contains(sn)
+                and self.alert_modes["not_in_list"] != alerts.IGNORE):
             answer = self._modal(lambda: QMessageBox.question(
                 self, "Not in the SN list", f"{sn} is not in the SN list ({self.sn_list.name}).\n\n"
                 "Capture it anyway?", QMessageBox.Yes | QMessageBox.No, QMessageBox.No))
@@ -1081,6 +1093,7 @@ class MainWindow(QMainWindow):
         LOG.info("Single board typed: %s", sn)
         scene = board_checks.apply(Scene((SceneBoard(1, -1, sn, "manual"),), None, "off", (), True, ("", (sn,))),
                                    self.sn_list)
+        scene = alerts.apply(scene, self.alert_modes)
         self.engine.begin_capture(scene.key, time.monotonic())
         self._request_capture(scene, "manual entry", panel_mode=False)
         self.manual_entry.clear()

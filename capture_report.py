@@ -86,7 +86,8 @@ def rows_for(saved, scene, output_dir, product, trigger, when: datetime) -> list
             _number(quality, "sharpness"), _number(quality, "brightness"),
             quality_text(board) if board is not None else "",
             trigger, saved.attempt, _relative(path, output_dir), full,
-            " | ".join(board_problems(scene.problems, number)),
+            " | ".join(board_problems(scene.problems, number)
+                       + [f"{p} (ignored)" for p in board_problems(scene.ignored, number)]),
         ])
     return rows
 
