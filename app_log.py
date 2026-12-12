@@ -105,20 +105,33 @@ def install_qt_handler():
 
 
 class Throttle:
-    """Log a repeating error once, then at most once a minute with a count,
-    so a fault that recurs on every frame cannot flood the disk."""
+    """Log a repeating message once, then at most once a minute with a count,
+    so something that recurs on every frame cannot flood the disk."""
 
     def __init__(self, logger, every: float = 60.0):
         self._log = logger
         self._every = every
         self._last = {}        # key -> (time logged, repeats since)
 
-    def exception(self, key, message, now):
+    def _due(self, key, now):
+        """The suffix to log with, or None while `key` was logged too recently."""
         logged, repeats = self._last.get(key, (None, 0))
         if logged is not None and now - logged < self._every:
             self._last[key] = (logged, repeats + 1)
-            return False
-        suffix = f" (repeated {repeats} more times)" if repeats else ""
-        self._log.exception("%s%s", message, suffix)
+            return None
         self._last[key] = (now, 0)
+        return f" (repeated {repeats} more times)" if repeats else ""
+
+    def exception(self, key, message, now):
+        suffix = self._due(key, now)
+        if suffix is None:
+            return False
+        self._log.exception("%s%s", message, suffix)
+        return True
+
+    def info(self, key, message, now):
+        suffix = self._due(key, now)
+        if suffix is None:
+            return False
+        self._log.info("%s%s", message, suffix)
         return True

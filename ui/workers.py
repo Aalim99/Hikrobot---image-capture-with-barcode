@@ -1,11 +1,11 @@
 """Background work, so a 26 MP frame never stalls the window.
 
-VisionWorker  newest frame -> downscaled preview + barcode scan of the scan
-              area + (cut boards) board outlines -> one PanelScan. Skips
-              frames when it cannot keep up (always works on the latest one,
-              never a backlog). While the live view is zoomed in it also cuts
-              the visible part from the full frame, so zooming shows real
-              detail.
+VisionWorker  newest frame -> downscaled preview + one board_reader scan
+              (codes, outlines, boards turned upright) + quality of each
+              board -> one PanelScan. Skips frames when it cannot keep up
+              (always works on the latest one, never a backlog). While the
+              live view is zoomed in it also cuts the visible part from the
+              full frame, so zooming shows real detail.
 SceneSaveTask converts the full frame, crops every board, writes the files,
               then adds the capture's rows to the day's report.
 """
@@ -22,11 +22,7 @@ import app_log
 import capture_report
 import quality
 import roi as roi_mod
-from barcode_scanner import scan_frame
-from board_finder import find_separate_boards
-from board_geometry import code_center
-from board_layout import build_scan
-from board_rules import classify
+from board_reader import BoardReader, tilt_degrees
 from capture_session import save_scene_capture
 from frame import shrink
 from profiles import Profile
@@ -80,11 +76,6 @@ def detail_cut(full_bgr, area, preview_scale):
     return np.ascontiguousarray(cv2.cvtColor(cut, cv2.COLOR_BGR2RGB)), (x0, y0, x1 - x0, y1 - y0)
 
 
-def _inside(pixels, point):
-    left, top, w, h = pixels
-    return left <= point[0] <= left + w and top <= point[1] <= top + h
-
-
 class VisionWorker(QThread):
     resultReady = Signal(object)
 
@@ -96,6 +87,8 @@ class VisionWorker(QThread):
         self._view = None     # viewport.VisibleArea while the live view is zoomed in
         self.generation = 0   # bumped whenever the scan settings change
         self._errors = app_log.Throttle(app_log.get("vision"))
+        self._notes = app_log.Throttle(app_log.get("vision"))
+        self._reader = BoardReader()
 
     # Called from the UI thread; swapping a reference is atomic enough here.
     # Results already queued for the UI were made with the old settings, so
@@ -161,23 +154,16 @@ class VisionWorker(QThread):
 
         area = roi_mod.Roi.from_list(profile.scan_area)
         pixels = roi_mod.to_pixels(area, frame.width, frame.height) if area else None
-        decoded = scan_frame(frame, pixels, check_unreadable=probe)
-        detections = decoded.detections
-
-        outlines = None
-        if not profile.panel_enabled:
-            # cut boards on a plain background: find every board's outline,
-            # seeded by one code per board (its SN)
-            seeds = [code_center(d) for d in classify(detections, profile).sn]
-            outlines = find_separate_boards(bgr, scale, seeds, profile.background_tolerance)
-            if pixels:
-                outlines = [b for b in outlines if _inside(pixels, b.center)]
-
-        scan = build_scan(detections, profile, outlines, size)
+        read = self._reader.read(frame, bgr, scale, profile, pixels, probe)
+        for box in read.upright:
+            self._notes.info("upright", "A board was read after turning it upright "
+                                        f"(board at {tilt_degrees(box):.0f} degrees)", time.monotonic())
+        scan = read.scan
         for board in scan.boards:   # sharpness of each SN label at full resolution, exposure on the preview
             board.quality = quality.measure(frame, bgr, scale, board)
-        return VisionResult(frame.frame_id, preview, size, scan, decoded.unreadable_rect,
-                            bool(detections) or bool(outlines), True, detail=detail, detail_rect=detail_rect)
+        return VisionResult(frame.frame_id, preview, size, scan, read.unreadable_rect,
+                            bool(read.detections) or bool(read.outlines), True,
+                            detail=detail, detail_rect=detail_rect)
 
 
 class SaveSignals(QObject):

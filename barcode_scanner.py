@@ -233,6 +233,49 @@ def scan_frame(frame, roi_pixels=None, check_unreadable=True) -> ScanResult:
     return ScanResult(detections, unreadable)
 
 
+def read_upright(frame, box, margin: float = 0.03) -> list[Detection]:
+    """Decode a board after turning it upright; positions come back in frame pixels.
+
+    A 1D barcode is read along straight lines across the picture. A long,
+    thin SN barcode tilted more than a few degrees is crossed by no line from
+    end to end, so it is missed however sharp it is. Turning the board
+    upright by its outline (`box`, a board_geometry.BoardBox) fixes that.
+    Only the board's own rectangle of the frame is debayered.
+    """
+    import math
+
+    from board_geometry import BoardBox, upright_transform
+
+    # the frame area the upright picture is taken from: the box, grown as
+    # upright_transform grows it
+    grow = 1 + 2 * margin
+    outer = BoardBox(box.center, (box.size[0] * grow, box.size[1] * grow), box.axis)
+    x0, y0, x1, y1 = outer.bounds
+    image, (left, top, _w, _h) = frame.crop_bgr(
+        (int(math.floor(x0)), int(math.floor(y0)), int(math.ceil(x1 - x0)) + 2, int(math.ceil(y1 - y0)) + 2))
+    if image is None:
+        return []
+    local = BoardBox((box.center[0] - left, box.center[1] - top), box.size, box.axis, box.source)
+    matrix, out_w, out_h = upright_transform(local, margin)
+    upright = cv2.warpAffine(image, matrix, (out_w, out_h), flags=cv2.INTER_LINEAR,
+                             borderMode=cv2.BORDER_CONSTANT, borderValue=(255, 255, 255))
+    back = cv2.invertAffineTransform(matrix)
+
+    def to_frame(x, y):
+        return (float(back[0, 0] * x + back[0, 1] * y + back[0, 2] + left),
+                float(back[1, 0] * x + back[1, 1] * y + back[1, 2] + top))
+
+    found = []
+    for d in decode_detections(upright):
+        quad = d.corners
+        if not quad:  # a backend without corners: the rect's, in reading order
+            x, y, w, h = d.rect
+            quad = ((x, y), (x + w, y), (x + w, y + h), (x, y + h))
+        corners = tuple(to_frame(x, y) for x, y in quad)
+        found.append(Detection(d.text, _rect_from_points(corners), d.symbology, corners))
+    return found
+
+
 class StableBarcodeDetector:
     """Only reports a value once it has read the same code N times in a row.
 

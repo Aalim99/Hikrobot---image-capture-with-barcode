@@ -93,3 +93,14 @@ def test_the_learned_normal_picture_is_shown_and_can_be_forgotten(qapp, tmp_path
 def test_a_damaged_quality_reference_is_dropped_on_load():
     assert Profile.from_dict({"name": "X", "quality_ref": {"sharpness": 1}}).quality_ref is None
     assert Profile.from_dict({"name": "X", "quality_ref": "junk"}).quality_ref is None
+
+
+def test_a_reference_learned_with_the_older_focus_measure_is_learned_again():
+    import quality
+    from quality import Quality
+    learned = quality.learn([Quality(25.0, 80.0, 0.2)] * 8)
+    assert Profile.from_dict({"name": "X", "quality_ref": learned}).quality_ref == learned
+    older = {k: v for k, v in learned.items() if k != "focus"}     # as version 1.4 stored it
+    assert Profile.from_dict({"name": "X", "quality_ref": older}).quality_ref is None
+    fresh = quality.learn([Quality(10.0, 80.0, 0.2)], older)        # nothing carried over from it
+    assert fresh["samples"] == 1 and fresh["sharpness"] == 10.0

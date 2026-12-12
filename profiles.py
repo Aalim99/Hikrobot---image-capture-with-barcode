@@ -26,6 +26,7 @@ import re
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
+import quality
 from app_paths import app_dir
 
 PROFILES_PATH = app_dir() / "profiles.json"
@@ -114,8 +115,8 @@ class Profile:
         profile.outline_buffer = min(max(buffer, 0.0), MAX_OUTLINE_BUFFER) if buffer == buffer else DEFAULT_OUTLINE_BUFFER
         if not isinstance(profile.geometry, dict):
             profile.geometry = None
-        if not (isinstance(profile.quality_ref, dict) and isinstance(profile.quality_ref.get("history"), list)):
-            profile.quality_ref = None
+        if not (quality.current(profile.quality_ref) and isinstance(profile.quality_ref.get("history"), list)):
+            profile.quality_ref = None   # damaged, or learned with an older focus measure: learned again
         if not (isinstance(profile.scan_area, list) and len(profile.scan_area) == 4):
             profile.scan_area = None
         return profile

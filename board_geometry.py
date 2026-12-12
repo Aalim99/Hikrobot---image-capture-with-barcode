@@ -114,14 +114,13 @@ def code_length(det) -> float:
 
 # ---------- crops ----------
 
-def crop_board(image, box: BoardBox, margin: float = 0.0):
-    """Upright full-resolution crop of a rotated box.
+def upright_transform(box: BoardBox, margin: float = 0.0):
+    """The affine matrix that turns `box` upright, and the upright size.
 
     Rotates by the smallest angle that makes the box axis-aligned (never more
-    than 45 degrees), so a board photographed straight stays as it is. Any
-    part of the box outside the picture comes out white. The board's buffer
-    (BoardBox.padded) is normally already in `box`; `margin` adds a share of
-    each side on top.
+    than 45 degrees), so a board photographed straight stays as it is.
+    `margin` adds a share of each side. Returns (matrix, out_w, out_h); map a
+    point of the upright image back with cv2.invertAffineTransform(matrix).
     """
     w, h = box.size
     axis = box.axis
@@ -138,7 +137,17 @@ def crop_board(image, box: BoardBox, margin: float = 0.0):
     matrix = cv2.getRotationMatrix2D((cx, cy), math.degrees(axis), 1.0)
     matrix[0, 2] += w / 2 - cx
     matrix[1, 2] += h / 2 - cy
-    out_w, out_h = max(1, int(round(w))), max(1, int(round(h)))
+    return matrix, max(1, int(round(w))), max(1, int(round(h)))
+
+
+def crop_board(image, box: BoardBox, margin: float = 0.0):
+    """Upright full-resolution crop of a rotated box (see upright_transform).
+
+    Any part of the box outside the picture comes out white. The board's
+    buffer (BoardBox.padded) is normally already in `box`; `margin` adds a
+    share of each side on top.
+    """
+    matrix, out_w, out_h = upright_transform(box, margin)
     return cv2.warpAffine(image, matrix, (out_w, out_h), flags=cv2.INTER_LINEAR,
                           borderMode=cv2.BORDER_CONSTANT, borderValue=(255, 255, 255))
 

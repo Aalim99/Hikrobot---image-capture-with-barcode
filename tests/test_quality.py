@@ -1,14 +1,16 @@
 """Image quality: the focus score and exposure, the learned reference, the
 issues it gives, and how they reach the boards in view."""
+import math
+
 import cv2
 import numpy as np
 import pytest
 
 import board_checks
 import quality
-from barcode_scanner import scan_frame
+from barcode_scanner import Detection, read_upright, scan_frame
 from board_finder import find_separate_boards
-from board_geometry import code_center
+from board_geometry import BoardBox, code_center
 from board_layout import build_scan
 from board_rules import classify
 from board_tracker import BoardTracker, Scene, SceneBoard
@@ -55,6 +57,34 @@ def test_blur_drops_the_focus_score_but_light_does_not(cut_image):
         relit = np.clip(label(cut_image).astype(np.float32) * gain, 0, 255).astype(np.uint8)
         assert quality.focus_score(relit) == pytest.approx(sharp, rel=0.15)
     assert quality.focus_score(np.full((50, 50), 128, np.uint8)) == 0.0     # nothing to focus on
+
+
+def tilted_label_score(angle, blur=0.0):
+    """Sharpness of the first board's SN label, the boards lying at `angle` degrees."""
+    image, truth = cut_scene(SIX[:2], size=(2000, 1000), cols=2, angles=[angle, angle])
+    if blur:
+        image = cv2.GaussianBlur(image, (0, 0), blur)
+    frame = Frame(image, BGR, frame_id=1, timestamp=0.0)
+    box = BoardBox(truth[0]["center"], truth[0]["size"], math.radians(-angle))
+    code = next(d for d in read_upright(frame, box) if d.text == SIX[0])
+    return quality.label_sharpness(frame, code)
+
+
+def test_a_label_lying_at_an_angle_scores_like_a_straight_one():
+    straight = tilted_label_score(5)
+    for angle in (20, 35, -45):
+        assert tilted_label_score(angle) == pytest.approx(straight, rel=0.15)
+    assert tilted_label_score(35, blur=0.6) < 0.5 * tilted_label_score(35)    # and blur still shows
+
+
+def test_the_label_area_turns_with_the_code():
+    code = Detection("X", (0, 0, 0, 0), "Code128", ((100, 100), (200, 100), (200, 140), (100, 140)))
+    assert quality.label_quad(code).tolist() == [[75, 90], [225, 90], [225, 150], [75, 150]]
+    turned = Detection("X", (0, 0, 0, 0), "Code128", ((100, 100), (100, 0), (140, 0), (140, 100)))
+    quad = quality.label_quad(turned)
+    assert quad.min(axis=0).tolist() == [90, -25] and quad.max(axis=0).tolist() == [150, 125]
+    line = Detection("X", (100, 100, 100, 0), "Code128", ((100, 100), (200, 100), (200, 100), (100, 100)))
+    assert quality.label_quad(line) is None                         # only the line it was read along
 
 
 def test_exposure_is_the_median_and_the_burnt_out_share():
@@ -104,6 +134,7 @@ def test_the_reference_is_the_median_of_the_last_good_boards():
     assert more["samples"] == quality.KEEP
     assert more["brightness"] is None and more["sharpness"] == 25.0   # label-only samples teach no exposure
     assert quality.learn([], None) is None
+    assert quality.current(ref)
     unmeasured = quality.learn([Quality(None, 80.0, 0.2, on_board=False)], ref)   # nothing to learn from
     assert unmeasured["samples"] == 3
 

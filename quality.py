@@ -5,7 +5,11 @@
               divided by the variance of the grey levels. Dividing by the
               contrast keeps a change of light from looking like blur, and
               every board of a product carries the same kind of label, so
-              the score is comparable from board to board.
+              the score is comparable from board to board. It is measured
+              over the label's own area, turned with the code, using the
+              isotropic Laplacian: a label lying at 45 degrees scores the
+              same as a straight one (OpenCV's 3x3 kernel, used before 1.5,
+              scored it about half as high - enough to look blurred).
   brightness  median grey level (0-255) over the board's outline
   clipped     share of the board's pixels that are burnt out (250 or more)
 
@@ -40,6 +44,10 @@ MIN_SAMPLES = 5            # boards before the learned reference is used
 KEEP = 40
 LABEL_MARGIN = 0.25        # measure focus on the SN code plus this much round it
 MAX_FOCUS_DIM = 1200       # larger label crops are cut to their centre (cost, not accuracy)
+# The isotropic 3x3 Laplacian: the same response to an edge at any angle.
+LAPLACIAN = np.float32([[1, 4, 1], [4, -20, 4], [1, 4, 1]]) / 6
+FOCUS_SCALE = 16.0         # keeps a straight label's score where OpenCV's 3x3 kernel put it
+FOCUS_MEASURE = 2          # stored with a learned reference; one learned with another measure is learned again
 
 MESSAGES = {
     "blurred": "image blurred - board or hand still moving? lens focus?",
@@ -61,12 +69,28 @@ def _gray(image):
     return cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if image.ndim == 3 else image
 
 
-def focus_score(image) -> float:
+def focus_score(image, mask=None) -> float:
+    """Variance of the Laplacian over variance of the grey levels, inside
+    `mask` (non-zero pixels) when one is given."""
     gray = _gray(image).astype(np.float32)
-    variance = float(gray.var())
+    if mask is None:
+        values, inner = gray, None
+    else:
+        values = gray[mask > 0]
+        # where the whole 3x3 neighbourhood is inside the mask
+        inner = cv2.erode((mask > 0).astype(np.uint8), np.ones((3, 3), np.uint8),
+                          borderType=cv2.BORDER_CONSTANT, borderValue=0) > 0
+    if values.size == 0:
+        return 0.0
+    variance = float(values.var())
     if variance < 4.0:           # a flat patch: nothing to focus on
         return 0.0
-    return float(cv2.Laplacian(gray, cv2.CV_32F, ksize=3).var() / variance)
+    response = cv2.filter2D(gray, cv2.CV_32F, LAPLACIAN, borderType=cv2.BORDER_REPLICATE)
+    if inner is not None:
+        response = response[inner]
+        if response.size == 0:
+            return 0.0
+    return FOCUS_SCALE * float(response.var()) / variance
 
 
 def exposure(image, mask=None) -> tuple:
@@ -86,6 +110,44 @@ def label_rect(det, frame_width, frame_height, margin=LABEL_MARGIN):
     return (x0, y0, x1 - x0, y1 - y0) if x1 > x0 and y1 > y0 else None
 
 
+def label_quad(det, margin=LABEL_MARGIN):
+    """The SN code plus `margin` round it, turned with the code: four (x, y)
+    frame points, or None when the code's corners do not span an area (a
+    reader that gives none, or only the line it read along)."""
+    if len(det.corners) != 4:
+        return None
+    tl, tr, br, bl = (np.asarray(p, np.float64) for p in det.corners)
+    along = ((tr - tl) + (br - bl)) / 2
+    across = ((bl - tl) + (br - tr)) / 2
+    length, thickness = float(np.hypot(*along)), float(np.hypot(*across))
+    if length < 8 or thickness < 8:
+        return None
+    centre = (tl + tr + br + bl) / 4
+    half_along, half_across = along * (0.5 + margin), across * (0.5 + margin)
+    return np.array([centre - half_along - half_across, centre + half_along - half_across,
+                     centre + half_along + half_across, centre - half_along + half_across])
+
+
+def label_sharpness(frame, det) -> float | None:
+    """Focus score of a code and the label round it, at full resolution."""
+    quad = label_quad(det)
+    if quad is None:
+        rect = label_rect(det, frame.width, frame.height)
+        if rect is None:
+            return None
+        crop, _ = frame.crop_bgr(rect)
+        if crop is None or not crop.size:
+            return None
+        return focus_score(_centre_cut(crop, MAX_FOCUS_DIM))
+    (x0, y0), (x1, y1) = np.floor(quad.min(axis=0)), np.ceil(quad.max(axis=0))
+    crop, (left, top, _w, _h) = frame.crop_bgr((int(x0), int(y0), int(x1 - x0) + 1, int(y1 - y0) + 1))
+    if crop is None or not crop.size:
+        return None
+    mask = np.zeros(crop.shape[:2], np.uint8)
+    cv2.fillPoly(mask, [np.round(quad - (left, top)).astype(np.int32)], 255)
+    return focus_score(_centre_cut(crop, MAX_FOCUS_DIM), _centre_cut(mask, MAX_FOCUS_DIM))
+
+
 def _centre_cut(image, max_dim):
     h, w = image.shape[:2]
     if max(h, w) <= max_dim:
@@ -100,13 +162,7 @@ def measure(frame, preview_bgr, scale, obs) -> Quality | None:
     Sharpness comes from the SN code at full resolution (frame.crop_bgr),
     brightness from the board's outline on the preview; without an outline,
     from the area round the SN code."""
-    sharpness = None
-    if obs.sn_code is not None:
-        rect = label_rect(obs.sn_code, frame.width, frame.height)
-        if rect is not None:
-            crop, _ = frame.crop_bgr(rect)
-            if crop is not None and crop.size:
-                sharpness = focus_score(_centre_cut(crop, MAX_FOCUS_DIM))
+    sharpness = label_sharpness(frame, obs.sn_code) if obs.sn_code is not None else None
 
     h, w = preview_bgr.shape[:2]
     if obs.box is not None:
@@ -146,6 +202,8 @@ def combine(samples) -> Quality | None:
 
 def learn(samples, previous=None, keep: int = KEEP):
     """The product's reference: medians over the last `keep` good boards."""
+    if not current(previous):
+        previous = None
     history = list((previous or {}).get("history", []))
     history.extend({"sharpness": q.sharpness,
                     "brightness": q.brightness if q.on_board else None,
@@ -160,7 +218,13 @@ def learn(samples, previous=None, keep: int = KEEP):
         return float(np.median(values)) if values else None
 
     return {"sharpness": median("sharpness"), "brightness": median("brightness"), "clipped": median("clipped"),
-            "samples": len(history), "history": history}
+            "samples": len(history), "history": history, "focus": FOCUS_MEASURE}
+
+
+def current(reference) -> bool:
+    """A reference learned with today's focus measure (an older one's
+    sharpness numbers are on another scale, so it is learned again)."""
+    return isinstance(reference, dict) and reference.get("focus") == FOCUS_MEASURE
 
 
 def ready(reference) -> bool:

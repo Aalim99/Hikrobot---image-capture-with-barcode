@@ -23,6 +23,8 @@ import config
 import quality
 import sn_list
 import ui.main_window as main_window_module
+import board_reader
+from barcode_scanner import scan_frame
 from frame import BGR, Frame
 from profiles import Profile, ProfileStore
 from roi import Roi
@@ -276,6 +278,38 @@ def test_capturing_cut_boards_teaches_the_profile_the_board_size(cut_rig):
     assert sorted((geometry["w"], geometry["h"])) == pytest.approx(sorted(truth[0]["size"]), abs=15)
     stored = ProfileStore.load(cut_rig.tmp_path / "profiles.json").get("Cut product")
     assert stored.geometry is not None and stored.geometry["samples"] >= 6
+
+
+ANGLED = [30, -40, 25, 50, -35, 45]
+
+
+def angled_boards():
+    image, truth = cut_scene(SIX, size=SIZE, angles=ANGLED)
+    # the premise: read straight-on, not one of these SNs is found
+    straight = scan_frame(Frame(image, BGR), None, check_unreadable=False).detections
+    assert not {d.text for d in straight} & set(SIX)
+    return image, truth
+
+
+def test_boards_lying_at_any_angle_are_read_and_captured(cut_rig, caplog):
+    caplog.set_level(logging.INFO, logger="barcode")
+    image, _ = angled_boards()
+    cut_rig.show(image)
+    cut_rig.arm()
+    assert wait_until(lambda: cut_rig.win.session_count == 1)
+    rows = report_rows(cut_rig)
+    assert [r["SN"] for r in rows] == SIX
+    assert {(r["SN source"], r["Quality"]) for r in rows} == {("read", "ok")}
+    assert any("read after turning it upright" in r.getMessage() for r in caplog.records)
+
+
+def test_one_board_a_scan_is_enough_to_read_every_angled_board(cut_rig, monkeypatch):
+    monkeypatch.setattr(board_reader, "UPRIGHT_BUDGET_S", 0.0)    # no time to spare: one board per scan
+    image, _ = angled_boards()
+    cut_rig.show(image)
+    cut_rig.arm()
+    assert wait_until(lambda: cut_rig.win.session_count == 1, timeout=20)
+    assert [r["SN"] for r in report_rows(cut_rig)] == SIX
 
 
 def test_after_learning_a_panel_of_the_same_product_gets_crops_too(cut_rig):
@@ -848,6 +882,16 @@ def test_with_the_quality_check_off_a_blurred_board_is_captured(cut_rig):
     cut_rig.show(blur_board(image, truth[1]))
     assert wait_until(lambda: win.session_count == 2)
     assert report_rows(cut_rig)[7]["Quality"] == "ok"   # measured, but not judged
+
+
+def test_angled_boards_are_not_judged_blurred_against_straight_ones(cut_rig):
+    capture_good_boards(cut_rig)            # the normal picture is learned from straight boards
+    assert quality.ready(cut_rig.win.profile.quality_ref)
+    take_away(cut_rig)
+    image, _ = angled_boards()
+    cut_rig.show(image)
+    assert wait_until(lambda: cut_rig.win.session_count == 2)
+    assert [(r["SN"], r["Quality"]) for r in report_rows(cut_rig)[6:]] == [(sn, "ok") for sn in SIX]
 
 
 def test_the_focus_meter_shows_while_zoomed_in(cut_rig):

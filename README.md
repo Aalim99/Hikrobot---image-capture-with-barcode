@@ -6,6 +6,8 @@ serial number. A whole panel or a batch of cut boards is handled at once:
 
 - the app finds **every board** in view and keeps **one SN per board** (the code that
   matches the product's rule; part numbers and other codes on the label are ignored),
+- reads boards lying at **any angle**: a board not read straight-on is turned upright
+  by its outline and read again (nothing to set),
 - numbers the boards **1, 2, 3…** row by row from the top left,
 - with **panel mode ON**, uses the panel's own 2D code as the folder title, with a
   numbered subfolder per board,
@@ -26,7 +28,9 @@ serial number. A whole panel or a batch of cut boards is handled at once:
 > tekan **START**. Setiap board dibaca, dinombor 1, 2, 3… dari atas kiri, dan disimpan:
 > panel ON -> `folder-output/<kod panel>/01_<SN>/…`; panel OFF -> `folder-output/<SN>/`
 > (crop setiap board) + `BATCH_<SN board 1>/`. Board yang tak dapat dibaca jadi merah:
-> klik dan taip/scan SN.
+> klik dan taip/scan SN. Board yang diletak **senget (apa-apa sudut)** pun dibaca: board
+> yang tak terbaca secara lurus dipusing tegak ikut outline-nya dan dibaca semula
+> (tiada setting khas).
 > **SN LIST → Import…** = senarai SN dari Excel (satu kolum); SN yang tiada dalam senarai
 > = merah "NOT IN LIST", capture ditahan. Gambar kabur/gelap/terang = merah "BLURRED"
 > dll., capture ditahan. **Capture anyway** sentiasa boleh. Laporan harian:
@@ -80,8 +84,8 @@ BarcodeCapture.exe --self-test --report self-test.txt
 ```
 
 `self-test.txt` lists each check with PASS/FAIL: decoder, a synthetic panel and cut
-boards through saving, the report and search, an Excel SN list, the window, and whether
-MVS is installed (reported, not required).
+boards (lying at up to 60 degrees) through saving, the report and search, an Excel SN
+list, the window, and whether MVS is installed (reported, not required).
 
 **Updating**: unzip the new version into a new folder, copy `settings.json`,
 `profiles.json` and the `sn_lists` folder across from the old one, and run the new exe.
@@ -171,6 +175,21 @@ step, and it works on another plain background colour too. A board-sized shape w
 no readable code is still a board, shown as **NOT READ**. Tested on boards cut out of
 a real panel photo and scattered at random angles: every board found, overlap with the
 true outline 99.5%.
+
+**Boards at any angle.** A long, thin 1D barcode is read along straight lines across
+the picture. Once a board lies more than a few degrees off square, no such line crosses
+all of its bars, so the label is missed **however sharp the picture is** (on synthetic
+boards: every SN read up to 12 degrees, a third at 20, none at 30 or 45). Blur is not the
+cause, which is why a blurred picture of straight boards can still be read while a sharp
+picture of tilted boards is not. So every board that has an outline but no SN yet is
+**turned upright by its own outline and read again** from the full-resolution frame:
+on the same synthetic boards, all six read at every angle (about 25 ms for six boards).
+A scan spends at most 0.25 s on this; a board not reached is first in line next scan,
+and reads add up across scans as usual. There is nothing to set, and boards read
+straight-on cost nothing extra. Two tilted boards that touch are split once both SNs
+are read. It works from outlines: always for cut boards; a joined panel is expected to
+lie square (in a jig), since a panel turned so far that none of its SNs is read
+straight-on has no outlines to turn.
 
 **Joined panels (panel mode ON).** Joined boards have no background between them, so
 their outlines cannot be told apart reliably. Instead the app **learns** each product:
@@ -301,7 +320,9 @@ accepted, as before.
 Every board is measured in every scan:
 
 - **sharpness** of its SN label, cut from the full-resolution frame (variance of the
-  Laplacian, divided by the label's contrast so a lighting change does not look like blur),
+  isotropic Laplacian over the label's own area, divided by the label's contrast so a
+  lighting change does not look like blur; a label lying at 45 degrees scores the same
+  as a straight one),
 - **brightness** of the board, and how much of it is **burnt out** (pure white).
 
 The app **learns the product's normal picture** by itself, from boards in captures that
@@ -326,8 +347,15 @@ report records the quality.
 
 **After changing the lens, focus, lighting or exposure on purpose**, open
 **Profiles…** and press **Forget** next to "Normal picture learned from N boards"; the
-next good captures teach it again. **Settings → Image quality → Check blur and exposure**
-turns the check off.
+next good captures teach it again. The normal picture is only as good as the captures it
+was learned from: **if a product's first captures were blurred, blurred is "normal"** and
+is not held. Then press Forget, focus the lens with the focus meter, and capture 5 good
+boards. **Settings → Image quality → Check blur and exposure** turns the check off.
+
+**Updating from 1.4**: since 1.5 the sharpness is measured so that a tilted label is not
+taken for a blurred one. The numbers are on the same scale, but each product's normal
+picture is learned again from its next 5 good boards (until then only the absolute
+limits apply).
 
 ## Capture report and search
 
@@ -472,6 +500,15 @@ Profiles… to check the pattern. If Excel dropped more than two leading zeros, 
 the column as Text in Excel and enter the SNs again (or export them as `.csv` from the
 original source).
 
+**A tilted board stays NOT READ**: it is turned upright and read again within a scan or
+two. If it stays red, its outline is wrong (shown on screen; adjust *Background
+difference*) or the label is too small or blurred to read at all. Laying the board
+square always helps, and the operator can still click it and scan the SN.
+
+**Blurred pictures are captured without a BLURRED warning**: the normal picture was
+learned from blurred captures. Press **Forget** in Profiles…, focus the lens (zoom in,
+focus meter), and capture 5 good boards.
+
 **A board shows BLURRED / TOO DARK but looks fine**: the normal picture was learned
 under a different focus or light. Press **Forget** in Profiles… so it is learned again,
 and check the lens with the focus meter (zoom in). As a last resort, turn off
@@ -492,7 +529,7 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
-The suite (441 tests) needs no hardware and no display, and runs on Windows on every
+The suite (459 tests) needs no hardware and no display, and runs on Windows on every
 push (GitHub Actions, before the .exe is built). Board finding, numbering, rules,
 tracking, the capture logic and saving run on synthetic boards drawn by
 `synthetic_boards.py`; the window is driven end to end with a stage camera. The Hikrobot

@@ -22,6 +22,7 @@ from pathlib import Path
 
 SIX = [str(12349500 + i) for i in range(6)]
 PANEL = "SELFTEST-PANEL-01"
+CUT_ANGLES = [0, 30, -45, 15, 60, -20]
 
 
 class _Checks:
@@ -68,23 +69,18 @@ def _decoder():
 
 
 def _read(image, profile):
-    from barcode_scanner import scan_frame
-    from board_finder import find_separate_boards
-    from board_geometry import code_center
-    from board_layout import build_scan
-    from board_rules import classify
+    """The scene the app would see: one scan (as the vision thread runs it,
+    with no time limit on turning boards upright) counted twice."""
+    import math
+
+    from board_reader import BoardReader
     from board_tracker import BoardTracker
     from frame import BGR, Frame
 
     frame = Frame(image, BGR, frame_id=1, timestamp=0.0)
-    detections = scan_frame(frame).detections
-    outlines = None
-    if not profile.panel_enabled:
-        preview, scale = frame.preview(1600)
-        seeds = [code_center(d) for d in classify(detections, profile).sn]
-        outlines = find_separate_boards(preview, scale, seeds, profile.background_tolerance)
+    preview, scale = frame.preview(1600)
+    scan = BoardReader().read(frame, preview, scale, profile, budget=math.inf).scan
     tracker = BoardTracker(stable_reads=2)
-    scan = build_scan(detections, profile, outlines, (frame.width, frame.height))
     for t in (0.0, 0.1):
         tracker.update(t, scan)
     return tracker.scene(profile.panel_enabled), frame
@@ -108,9 +104,10 @@ def _cut(folder):
     from profiles import Profile
     from synthetic_boards import cut_scene
 
-    image, _ = cut_scene(SIX, size=(2400, 1500), angles=[0, 3, -3, 2, -2, 0])
+    # boards lying at any angle: half of them are read only once turned upright
+    image, _ = cut_scene(SIX, size=(2400, 1500), angles=CUT_ANGLES)
     scene, frame = _read(image, Profile(panel_enabled=False))
-    if sorted(b.sn for b in scene.boards) != SIX or any(b.box is None for b in scene.boards):
+    if sorted(b.sn or "" for b in scene.boards) != SIX or any(b.box is None for b in scene.boards):
         raise RuntimeError(f"read {[(b.sn, b.box is not None) for b in scene.boards]}")
     saved = save_scene_capture(str(folder), scene, frame.bgr(best=True), panel_mode=False)
     if not all(path is not None and path.is_file() for _, _, path in saved.boards):
@@ -123,7 +120,7 @@ def _cut(folder):
     hits = capture_report.search(folder, SIX[3]).hits
     if not hits or hits[0].image is None or not hits[0].image.is_file():
         raise RuntimeError("the saved SN is not found in the report")
-    return f"6 outlines, crops and report saved, search finds {SIX[3]}"
+    return f"6 outlines at up to {max(map(abs, CUT_ANGLES))} degrees, crops and report saved, search finds {SIX[3]}"
 
 
 def _sn_list(folder):

@@ -11,6 +11,7 @@ import pytest
 
 import board_finder
 import board_geometry
+import board_reader
 from barcode_scanner import Detection, scan_frame
 from board_geometry import BoardBox
 from board_layout import BoardObs, PanelScan, build_scan, reading_order
@@ -123,17 +124,86 @@ def test_works_on_other_plain_backgrounds(background):
     assert len(boxes) == 3
 
 
-def test_touching_boards_are_split_by_their_codes():
+def touching_boards():
+    """Two straight boards side by side, the second pushed against the first."""
     image, truth = cut_scene(SNS[:2], size=(1400, 900), cols=2, angles=[0, 0])
-    # push the second board against the first
     shift = int(truth[1]["center"][0] - truth[0]["center"][0] - truth[0]["size"][0]) - 2
     m = np.float32([[1, 0, -shift], [0, 1, 0]])
     right = cv2.warpAffine(image, m, (image.shape[1], image.shape[0]), borderValue=(245, 245, 245))
     combined = image.copy()
     half = int(truth[0]["center"][0] + truth[0]["size"][0] / 2) + 1
     combined[:, half:] = right[:, half:]
+    return combined
+
+
+def test_touching_boards_are_split_by_their_codes():
+    combined = touching_boards()
     boxes = outlines(combined, decode(combined))
     assert len(boxes) == 2
+
+
+# ---------- boards lying at an angle (board_reader) ----------
+
+def read_boards(image, reader=None, budget=10.0):
+    frame = Frame(image, "BGR8")
+    preview, scale = frame.preview(PREVIEW)
+    return (reader or board_reader.BoardReader()).read(frame, preview, scale, Profile(panel_enabled=False),
+                                                       budget=budget)
+
+
+def test_boards_at_steep_angles_are_read_once_turned_upright():
+    image, truth = cut_scene(SNS, size=(2400, 1500), angles=[30, -40, 25, 50, -35, 45])
+    assert not {d.text for d in decode(image)} & set(SNS)          # nothing straight-on
+    read = read_boards(image)
+    assert sorted(b.sn for b in read.scan.boards) == sorted(SNS) and len(read.upright) == 6
+    for board in read.scan.boards:
+        assert board.box.contains(board_geometry.code_center(board.sn_code))
+        t = next(t for t in truth if t["sn"] == board.sn)
+        assert board.box.contains(t["center"])
+
+
+def test_with_no_time_to_spare_each_scan_turns_the_next_board_upright():
+    image, _ = cut_scene(SNS, size=(2400, 1500), angles=[30, -40, 25, 50, -35, 45])
+    reader = board_reader.BoardReader()
+    seen = []
+    for _ in SNS:
+        read = read_boards(image, reader, budget=0)
+        assert len(read.upright) == 1
+        seen += [b.sn for b in read.scan.boards if b.sn]
+    assert sorted(seen) == sorted(SNS)
+
+
+def test_touching_boards_at_an_angle_are_split_once_both_are_read():
+    image = cv2.copyMakeBorder(touching_boards(), 250, 250, 200, 200, cv2.BORDER_CONSTANT, value=(245, 245, 245))
+    h, w = image.shape[:2]
+    image = cv2.warpAffine(image, cv2.getRotationMatrix2D((w / 2, h / 2), -40, 1.0), (w, h),
+                           borderValue=(245, 245, 245))
+    read = read_boards(image)
+    assert sorted(b.sn for b in read.scan.boards) == SNS[:2]
+    assert all(b.sn_candidates == (b.sn,) and b.box.contains(board_geometry.code_center(b.sn_code))
+               for b in read.scan.boards)
+
+
+def test_boards_partly_read_straight_on_are_completed_upright():
+    # around 20 degrees some SNs are still read straight-on, the others only upright
+    image, _ = cut_scene(SNS, size=(2400, 1500), angles=[20, 18, 22, 16, 24, 20])
+    read = read_boards(image)
+    assert sorted(b.sn for b in read.scan.boards) == sorted(SNS) and 0 < len(read.upright) < 6
+
+
+def test_a_code_already_read_straight_on_is_not_added_twice():
+    # board 3's SN cannot be read at all; its other code (the PN) is read straight-on
+    image, _ = cut_scene(SNS, size=(2400, 1500), unreadable=(SNS[2],), angles=[0] * 6)
+    read = read_boards(image)
+    unread = [b for b in read.scan.boards if not b.sn]
+    assert len(unread) == 1 and [d.text for d in unread[0].codes] == ["PN1000001"]
+    assert read.upright == []        # turned upright, nothing new was read
+
+
+def test_boards_read_straight_on_are_not_read_again():
+    image, _ = cut_scene(SNS, size=(2400, 1500), angles=[0, 3, -3, 2, -2, 0])
+    read = read_boards(image)
+    assert sorted(b.sn for b in read.scan.boards) == sorted(SNS) and read.upright == []
 
 
 def test_an_empty_background_has_no_boards():
@@ -160,6 +230,19 @@ def test_crop_turns_a_tilted_board_upright_and_keeps_it_whole():
     assert abs(w - 330) <= 2 and abs(h - 132) <= 2
     inner = crop[int(h * 0.15):int(h * 0.85), int(w * 0.1):int(w * 0.9)]
     assert (inner[:, :, 2] > 200).mean() > 0.97 and (inner[:, :, 0] < 60).mean() > 0.97
+
+
+def test_the_upright_transform_maps_back_onto_the_board():
+    box = BoardBox((420, 310), (300, 120), math.radians(-37))
+    matrix, out_w, out_h = board_geometry.upright_transform(box, margin=0)
+    assert (out_w, out_h) == (300, 120)
+    back = cv2.invertAffineTransform(matrix)
+    upright_corners = np.float32([[0, 0], [out_w, 0], [out_w, out_h], [0, out_h]])
+    in_frame = cv2.transform(upright_corners.reshape(-1, 1, 2), back).reshape(-1, 2)
+    centre = cv2.transform(np.float32([[[out_w / 2, out_h / 2]]]), back)[0, 0]
+    assert np.allclose(centre, box.center, atol=0.5)
+    # the upright picture's corners are the board's corners, in the same order
+    assert np.allclose(in_frame, box.corners, atol=0.5)
 
 
 def test_crop_never_turns_a_board_more_than_45_degrees():
