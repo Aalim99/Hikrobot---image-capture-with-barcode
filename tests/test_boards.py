@@ -12,14 +12,14 @@ import pytest
 import board_finder
 import board_geometry
 import board_reader
-from barcode_scanner import Detection, scan_frame
+from barcode_scanner import Detection, formats_for, scan_frame
 from board_geometry import BoardBox
 from board_layout import BoardObs, PanelScan, build_scan, reading_order
 from board_rules import classify, is_2d
 from board_tracker import BoardTracker, with_buffer
 from frame import Frame
 from profiles import Profile
-from synthetic_boards import cut_scene, panel_scene
+from synthetic_boards import cut_scene, panel_scene, render_code
 
 SNS = [f"1234952{i}" for i in range(6)]
 PREVIEW = 1600
@@ -59,7 +59,8 @@ def nearest(boxes, point):
 
 @pytest.mark.parametrize("name,expected", [
     ("QRCode", True), ("DataMatrix", True), ("Aztec", True), ("PDF417", True), ("QRCODE", True),
-    ("QR-Code", True), ("MicroQRCode", True), ("Code128", False), ("EAN13", False), ("ITF", False), ("LINEAR", False),
+    ("QR-Code", True), ("MicroQRCode", True), ("MicroPDF417", True), ("Code128", False), ("EAN13", False),
+    ("ITF", False), ("LINEAR", False),
 ])
 def test_2d_or_1d(name, expected):
     assert is_2d(name) is expected
@@ -142,6 +143,67 @@ def test_touching_boards_are_split_by_their_codes():
     assert len(boxes) == 2
 
 
+def test_the_colour_distance_is_the_one_worked_out_pixel_by_pixel():
+    image, _ = cut_scene(SNS, size=(1600, 1000), angles=[0, 30, -40, 0, 50, 0])
+    image[::3] = np.random.default_rng(5).integers(0, 256, image[::3].shape, dtype=np.uint8)   # every colour
+    lab = cv2.cvtColor(image, cv2.COLOR_BGR2LAB)
+    ref = board_finder._background_colour(lab, 10)
+    diff = (lab.astype(np.float32) - ref) * np.array(board_finder.LAB_WEIGHTS, np.float32)
+    distance = np.sqrt((diff ** 2).sum(axis=2))
+    for tolerance in (10.0, 18.0, 30.0):
+        assert np.array_equal(board_finder._differs(lab, ref, tolerance), (distance > tolerance).astype(np.uint8))
+
+
+def _outlines_on_the_whole_picture(image, scale, seeds, tolerance=18.0):
+    """find_separate_boards working on the whole picture for every blob (as it did before 1.6.1)."""
+    h, w = image.shape[:2]
+    fg = board_finder.foreground_mask(image, tolerance)
+    small = [(x * scale, y * scale) for x, y in seeds if 0 <= x * scale < w and 0 <= y * scale < h]
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(fg)
+    blobs = []
+    for label in range(1, count):
+        if stats[label, cv2.CC_STAT_AREA] < board_finder.MIN_AREA_FRACTION * h * w:
+            continue
+        blob = (labels == label).astype(np.uint8)
+        inside = [s for s in small if blob[int(s[1]), int(s[0])]]
+        if len(inside) >= 2:
+            radius = max(2, int(min(h, w) * 0.01))
+            blobs += [(part, True) for part in board_finder._split_by_seeds(blob, inside, radius) if part.any()]
+        else:
+            blobs.append((blob, bool(inside)))
+    areas = np.array([float(b.sum()) for b, _ in blobs])
+    typical = float(np.median(areas[[s for _, s in blobs]]))
+    boxes = []
+    for (blob, _), area in zip(blobs, areas):
+        if board_finder.SIZE_RANGE[0] * typical <= area <= board_finder.SIZE_RANGE[1] * typical:
+            contour = max(cv2.findContours(blob, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0], key=cv2.contourArea)
+            boxes.append(BoardBox.from_points(contour, source="outline").scaled(1.0 / scale))
+    return boxes
+
+
+def _turned(image, seeds, angle, border=(250, 200)):
+    """The picture turned by `angle` on a wider background, and where the seeds went."""
+    image = cv2.copyMakeBorder(image, border[0], border[0], border[1], border[1], cv2.BORDER_CONSTANT,
+                               value=(245, 245, 245))
+    h, w = image.shape[:2]
+    m = cv2.getRotationMatrix2D((w / 2, h / 2), angle, 1.0)
+    turned = cv2.warpAffine(image, m, (w, h), borderValue=(245, 245, 245))
+    return turned, [tuple(m @ (x + border[1], y + border[0], 1.0)) for x, y in seeds]
+
+
+@pytest.mark.parametrize("angle", [0, 15, -40])
+def test_each_blob_worked_on_in_its_own_part_gives_the_outlines_of_the_whole_picture(angle):
+    straight = touching_boards()
+    seeds = [board_geometry.code_center(d) for d in decode(straight) if d.text in SNS]
+    image, seeds = _turned(straight, seeds, angle)
+    for scale in (1.0, 0.5):
+        small = cv2.resize(image, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+        found = board_finder.find_separate_boards(small, scale, seeds)
+        assert len(found) == 2       # split by the watershed
+        assert [(b.center, b.size, b.axis) for b in found] == \
+               [(b.center, b.size, b.axis) for b in _outlines_on_the_whole_picture(small, scale, seeds)]
+
+
 # ---------- boards lying at an angle (board_reader) ----------
 
 def read_boards(image, reader=None, budget=10.0):
@@ -204,6 +266,83 @@ def test_boards_read_straight_on_are_not_read_again():
     image, _ = cut_scene(SNS, size=(2400, 1500), angles=[0, 3, -3, 2, -2, 0])
     read = read_boards(image)
     assert sorted(b.sn for b in read.scan.boards) == sorted(SNS) and read.upright == []
+
+
+# ---------- reading only the barcode types the product needs (board_reader) ----------
+
+def _limited():
+    """Reading only some barcode types needs zxing-cpp 3 (its "AllLinear" group)."""
+    zxingcpp = pytest.importorskip("zxingcpp")
+    if not hasattr(zxingcpp.BarcodeFormat, "AllLinear"):
+        pytest.skip("zxing-cpp older than 3.0 reads every barcode type")
+
+
+def _spy(monkeypatch, name):
+    """Record the `formats` every call of board_reader.<name> is given."""
+    calls, real = [], getattr(board_reader, name)
+
+    def spy(*args, formats=None, **kwargs):
+        calls.append(formats)
+        return real(*args, formats=formats, **kwargs)
+
+    monkeypatch.setattr(board_reader, name, spy)
+    return calls
+
+
+def _read(reader, image, profile, now, **kwargs):
+    frame = Frame(image, "BGR8")
+    small, scale = frame.preview(PREVIEW)
+    return reader.read(frame, small, scale, profile, now=now, **kwargs)
+
+
+def test_once_every_board_is_read_a_scan_reads_only_the_products_barcode_types(monkeypatch):
+    _limited()
+    image, _ = cut_scene(SNS, size=(2400, 1500), angles=[0] * 6)
+    profile, reader = Profile(panel_enabled=False), board_reader.BoardReader()
+    calls = _spy(monkeypatch, "scan_frame")
+    reads = [_read(reader, image, profile, now=0),                  # nothing known yet: every type
+             _read(reader, image, profile, now=1),                  # every board read: only 1D types
+             _read(reader, image, profile, now=2, show_all=True)]   # the "Show every barcode" setup aid
+    assert calls == [None, formats_for("1d", False), None]
+    assert [r.full for r in reads] == [True, False, True]
+    assert all(sorted(b.sn for b in r.scan.boards) == sorted(SNS) for r in reads)
+
+
+def test_boards_at_an_angle_are_turned_upright_and_read_with_only_the_products_types(monkeypatch):
+    _limited()
+    image, _ = cut_scene(SNS[:3], size=(2400, 1500), angles=[30, -40, 50])
+    profile, reader = Profile(panel_enabled=False), board_reader.BoardReader()
+    _read(reader, image, profile, now=0, budget=10.0)
+    calls = _spy(monkeypatch, "read_upright")
+    read = _read(reader, image, profile, now=1, budget=10.0)
+    assert not read.full and sorted(b.sn for b in read.scan.boards) == sorted(SNS[:3])
+    assert calls == [formats_for("1d", False)] * 3
+
+
+@pytest.mark.parametrize("expected,full", [(3, [True, False, False, False, False]),    # all there: never again
+                                           (4, [True, False, False, True, False])])    # one missing: every 3 s
+def test_every_type_is_read_again_every_few_seconds_only_while_something_is_missing(expected, full):
+    _limited()
+    image, _ = cut_scene(SNS[:3], size=(2400, 1500), angles=[0] * 3)
+    profile, reader = Profile(panel_enabled=False, expected_boards=expected), board_reader.BoardReader()
+    assert [_read(reader, image, profile, now).full for now in (0, 1, 2, 3.5, 4)] == full
+
+
+def test_a_panel_code_of_another_type_is_found_within_seconds_and_read_from_then_on():
+    _limited()
+    image, _ = cut_scene(SNS[:3], size=(2400, 1500), angles=[0] * 3)
+    pdf417 = cv2.cvtColor(render_code("PANEL-0002", "PDF417", 2), cv2.COLOR_GRAY2BGR)
+    image[80:80 + pdf417.shape[0], 80:80 + pdf417.shape[1]] = pdf417
+    profile, reader = Profile(name="PDF417 panel", panel_enabled=True), board_reader.BoardReader()
+
+    assert _read(reader, np.full_like(image, 245), profile, now=0).full    # the first scan reads every type
+    fast = _read(reader, image, profile, now=1)          # only the product's types: no panel code
+    assert not fast.full and fast.scan.panel is None and len(fast.scan.boards) == 3
+    found = _read(reader, image, profile, now=3.5)       # missing for 3 s: every type once
+    assert found.full and found.scan.panel.text == "PANEL-0002" and found.learned == ["PDF417"]
+    after = _read(reader, image, profile, now=4)         # PDF417 is one of the product's types now
+    assert not after.full and after.scan.panel.text == "PANEL-0002" and after.learned == []
+    assert reader.formats(Profile(name="Another product", panel_enabled=True)) == formats_for("1d", True)
 
 
 def test_an_empty_background_has_no_boards():

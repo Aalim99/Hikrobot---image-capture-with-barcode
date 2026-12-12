@@ -1,7 +1,14 @@
-"""Settings load/save for the barcode capture app, backed by settings.json."""
+"""Settings load/save for the barcode capture app, backed by settings.json.
+
+The file is written whole and then swapped in, so a crash or power cut while
+saving leaves the old file. One that cannot be read anyway is kept as
+settings.json.bak, never overwritten.
+"""
 import json
+import os
 from pathlib import Path
 
+import app_log
 from app_paths import app_dir
 
 DEFAULT_SETTINGS = {
@@ -14,7 +21,7 @@ DEFAULT_SETTINGS = {
     "white_balance": "camera",    # "camera" = leave as the camera has it, "auto", or "off"
     "gamma_override": False,      # False = leave gamma as the camera has it
     "gamma": 1.0,                 # used when gamma_override is on
-    "acquisition_fps": 10.0,      # cap; full-res 8-bit Bayer is ~20 MB/frame
+    "acquisition_fps": 10.0,      # cap; full-res 8-bit Bayer is ~26 MB/frame at 26 MP
     "capture_delay_seconds": 1.5,
     "barcode_lost_reset_seconds": 1.5,
     "image_format": "jpg",        # "jpg" or "png" (lossless, larger and slower to write)
@@ -33,22 +40,35 @@ SETTINGS_PATH = app_dir() / "settings.json"
 
 
 def load_settings() -> dict:
+    log = app_log.get("config")
     data = {}
     if SETTINGS_PATH.exists():
         try:
             data = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, OSError):
+            if not isinstance(data, dict):
+                raise ValueError("not a settings file")
+        except (ValueError, OSError) as exc:    # ValueError: bad JSON, or not UTF-8 at all
             data = {}
-        if not isinstance(data, dict):
-            data = {}
+            backup = SETTINGS_PATH.with_name(SETTINGS_PATH.name + ".bak")
+            try:
+                os.replace(SETTINGS_PATH, backup)
+                log.warning("%s could not be read (%s): kept as %s, the default settings are used",
+                            SETTINGS_PATH, exc, backup.name)
+            except OSError:
+                log.warning("%s could not be read (%s): the default settings are used", SETTINGS_PATH, exc)
     merged = {**DEFAULT_SETTINGS, **data}
     if merged != data:  # don't touch the file when nothing actually changed
-        save_settings(merged)
+        try:
+            save_settings(merged)
+        except OSError:
+            log.exception("Could not write %s; the settings apply until the app is closed", SETTINGS_PATH)
     return merged
 
 
 def save_settings(settings: dict) -> None:
-    SETTINGS_PATH.write_text(json.dumps(settings, indent=2), encoding="utf-8")
+    part = SETTINGS_PATH.with_name(SETTINGS_PATH.name + ".part")
+    part.write_text(json.dumps(settings, indent=2), encoding="utf-8")
+    os.replace(part, SETTINGS_PATH)
 
 
 def profiles_path() -> Path:

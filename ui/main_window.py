@@ -204,6 +204,7 @@ class MainWindow(QMainWindow):
         self.view.set_show_codes(bool(settings["show_all_barcodes"]))
 
         self.worker = VisionWorker(camera, self.profile, self)
+        self.worker.set_show_all(bool(settings["show_all_barcodes"]))
         self.worker.resultReady.connect(self._on_result)
         self.view.viewChanged.connect(lambda area: self.worker.set_view(area))
         self._on_zoom(self.view.zoom)
@@ -892,7 +893,7 @@ class MainWindow(QMainWindow):
             return
         profile = self.profile
         profile.geometry = board_geometry.learn(samples, profile.geometry)
-        self.profiles.save()
+        self._save_profiles(tell=False)
         self.worker.set_profile(profile)
 
     def _learn_quality(self, scene):
@@ -901,7 +902,7 @@ class MainWindow(QMainWindow):
                 if b.quality is not None and b.sn and not b.issues and not b.ignored]
         if good:
             self.profile.quality_ref = quality.learn(good, self.profile.quality_ref)
-            self.profiles.save()
+            self._save_profiles(tell=False)
 
     def _request_capture(self, scene, trigger, panel_mode=None):
         now = time.monotonic()
@@ -1098,6 +1099,29 @@ class MainWindow(QMainWindow):
         self._request_capture(scene, "manual entry", panel_mode=False)
         self.manual_entry.clear()
 
+    def _save_profiles(self, tell: bool = True):
+        """Write profiles.json. On a full disk or a locked file the change
+        still applies until the app closes, and it is logged; `tell` also
+        tells the operator. Never holds up a capture."""
+        try:
+            self.profiles.save()
+        except OSError as exc:
+            LOG.exception("Could not save the product profiles to %s", self.profiles.path)
+            if tell:
+                self._tell_not_saved("Profiles not saved", self.profiles.path, exc)
+
+    def _save_settings(self):
+        try:
+            config_module.save_settings(self.settings)
+        except OSError as exc:
+            LOG.exception("Could not save the settings to %s", config_module.SETTINGS_PATH)
+            self._tell_not_saved("Settings not saved", config_module.SETTINGS_PATH, exc)
+
+    def _tell_not_saved(self, title, path, exc):
+        self._modal(lambda: QMessageBox.warning(
+            self, title, f"Could not write {path}:\n{exc}\n\nThe change applies until the app is closed. "
+                         "Free some disk space or make sure the file is not read-only, then make the change again."))
+
     def _modal(self, show):
         """Run a blocking dialog with auto-capture held off; returns what `show` returns."""
         self._dialog_open = True
@@ -1210,7 +1234,7 @@ class MainWindow(QMainWindow):
 
     def _apply_scan_area(self, box):
         self.profile.scan_area = box.to_list() if box else None
-        self.profiles.save()
+        self._save_profiles()
         self._profile_changed()
 
     # ---------- profiles ----------
@@ -1232,10 +1256,10 @@ class MainWindow(QMainWindow):
         if name and name != self.profiles.active:
             LOG.info("Product switched to %s", name)
             self.profiles.set_active(name)
-            self.profiles.save()
+            self._save_profiles()
             if not self.demo:
                 self.settings["active_profile"] = name
-                config_module.save_settings(self.settings)
+                self._save_settings()
             self._profile_changed()
 
     def _open_profiles(self):
@@ -1247,10 +1271,10 @@ class MainWindow(QMainWindow):
             LOG.info("Profiles edited (%s); active: %s", ", ".join(p.name for p in profiles), active)
             self.profiles.profiles = profiles
             self.profiles.set_active(active)
-            self.profiles.save()
+            self._save_profiles()
             if not self.demo:
                 self.settings["active_profile"] = self.profiles.active
-                config_module.save_settings(self.settings)
+                self._save_settings()
             self._fill_profile_combo()
             self._profile_changed()
 
@@ -1273,7 +1297,7 @@ class MainWindow(QMainWindow):
         if changed:
             LOG.info("Settings changed: %s", ", ".join(f"{k}={v!r}" for k, v in sorted(changed.items())))
         old.update(new)
-        config_module.save_settings(old)
+        self._save_settings()
 
         self.engine.capture_delay = old["capture_delay_seconds"]
         self.engine.lost_reset = old["barcode_lost_reset_seconds"]
@@ -1281,6 +1305,7 @@ class MainWindow(QMainWindow):
         self.tracker.stable_reads = max(1, int(old["barcode_stable_reads"]))
         self.tracker.lost_after = old["barcode_lost_reset_seconds"]
         self.view.set_show_codes(bool(old["show_all_barcodes"]))
+        self.worker.set_show_all(bool(old["show_all_barcodes"]))
         self._shown_alert = None
         self._refresh_output_label()
 

@@ -12,14 +12,24 @@ The decoder backend is picked at import time, in preference order:
 Nothing here raises if a backend is missing: the app falls back and reports
 which decoder is live, rather than refusing to start.
 
-The camera frame is ~20 MP, so the app decodes only the scan area the
-operator drew (scan_frame) instead of the whole picture.
+The camera frame is 20-26 MP, so the app decodes only the scan area the
+operator drew (scan_frame) instead of the whole picture, and only the barcode
+types the product needs (formats_for): on a 26 MP frame, reading every type
+zxing-cpp knows takes about 9 times longer than reading every 1D type, most
+of it spent looking for PDF417 and DataMatrix codes.
 """
 from dataclasses import dataclass
+from functools import lru_cache
 
 import cv2
 
+import app_log
+
 KNOWN_BACKENDS = ("zxing-cpp", "pyzbar", "opencv")
+
+# The barcode types a normal scan reads (zxing-cpp names); see formats_for().
+LINEAR_FORMATS = ("AllLinear",)              # every 1D type: a 1D SN
+MATRIX_FORMATS = ("DataMatrix", "QRCode")    # a 2D SN, and the panel code
 
 
 @dataclass(frozen=True)
@@ -82,11 +92,28 @@ def _format_name(fmt):
     return getattr(fmt, "name", None) or str(fmt)
 
 
+_formats_refused = False   # this zxing-cpp would not take a list of barcode types: every type is read
+
+
+def _read_zxing(zxingcpp, gray, formats):
+    global _formats_refused
+    if formats is None or _formats_refused:
+        return zxingcpp.read_barcodes(gray)
+    try:
+        return zxingcpp.read_barcodes(gray, formats=formats)
+    except TypeError:   # an older zxing-cpp wants its own flags, not a list...
+        results = zxingcpp.read_barcodes(gray)   # ...unless the picture is the trouble: then this raises too
+        _formats_refused = True
+        app_log.get("scanner").warning("This zxing-cpp cannot be told which barcode types to read, so it reads "
+                                       "every type (slower); 'pip install -U zxing-cpp' makes scans faster")
+        return results
+
+
 def _make_zxing(zxingcpp):
-    def decode(frame_bgr):
-        gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY)
+    def decode(frame_bgr, formats=None):
+        gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY) if frame_bgr.ndim == 3 else frame_bgr
         detections = []
-        for result in zxingcpp.read_barcodes(gray):
+        for result in _read_zxing(zxingcpp, gray, formats):
             text = result.text.strip()
             if not text:
                 continue
@@ -105,8 +132,8 @@ def _make_zxing(zxingcpp):
 
 
 def _make_pyzbar(zbar_decode):
-    def decode(frame_bgr):
-        gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY)
+    def decode(frame_bgr, formats=None):   # pyzbar reads every type it knows
+        gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY) if frame_bgr.ndim == 3 else frame_bgr
         detections = []
         for obj in zbar_decode(gray):
             try:
@@ -128,8 +155,8 @@ def _make_opencv():
     qr_detector = cv2.QRCodeDetector()
     linear_detector = _new_linear_detector()
 
-    def decode(frame_bgr):
-        gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY)
+    def decode(frame_bgr, formats=None):   # QR codes (and 1D, with a recent OpenCV) only
+        gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY) if frame_bgr.ndim == 3 else frame_bgr
         detections = []
 
         try:
@@ -161,25 +188,26 @@ def _make_opencv():
 
 
 def _select_backend():
+    """(name, decode function, the zxingcpp module or None)."""
     try:
         import zxingcpp
 
-        return "zxing-cpp", _make_zxing(zxingcpp)
+        return "zxing-cpp", _make_zxing(zxingcpp), zxingcpp
     except ImportError:
         pass
 
     try:
         from pyzbar.pyzbar import decode as zbar_decode
 
-        return "pyzbar", _make_pyzbar(zbar_decode)
+        return "pyzbar", _make_pyzbar(zbar_decode), None
     except (ImportError, OSError):
         # pyzbar raises at import time when its ZBar DLL cannot be loaded
         pass
 
-    return "opencv", _make_opencv()
+    return "opencv", _make_opencv(), None
 
 
-BACKEND_NAME, _decode = _select_backend()
+BACKEND_NAME, _decode, _zxing = _select_backend()
 
 
 def backend_description() -> str:
@@ -190,9 +218,55 @@ def backend_description() -> str:
     return "OpenCV fallback (QR codes only - run 'pip install zxing-cpp' for more)"
 
 
-def decode_detections(frame_bgr) -> list[Detection]:
-    """Decode every readable code in the image, keeping its position."""
-    return _decode(frame_bgr)
+def formats_for(board_code: str, panel_enabled: bool, extra=()):
+    """The barcode types a scan of a product reads, for decode_detections():
+    every 1D type for a 1D SN ("1d"), DataMatrix and QR for a 2D SN, plus
+    DataMatrix and QR for the panel code in panel mode, plus `extra` (names
+    of other types the product turned out to use, e.g. "PDF417").
+
+    None (= every type) when the decoder cannot be told, i.e. it is not
+    zxing-cpp or an older zxing-cpp that lacks these names."""
+    if _zxing is None or _formats_refused:
+        return None
+    names = list(LINEAR_FORMATS if board_code == "1d" else MATRIX_FORMATS)
+    if panel_enabled:
+        names += MATRIX_FORMATS
+    kinds = _zxing.BarcodeFormat
+    values = []
+    for name in dict.fromkeys(names):
+        value = getattr(kinds, name, None)
+        if value is None:
+            return None
+        values.append(value)
+    for name in dict.fromkeys(extra):
+        value = getattr(kinds, name, None)
+        if value is not None and value not in values:
+            values.append(value)
+    return tuple(values)
+
+
+@lru_cache(maxsize=32)
+def _names_read(formats):
+    return frozenset(kind.name for kind in _zxing.barcode_formats_list(formats))
+
+
+def reads_type(formats, symbology: str) -> bool:
+    """True when a read limited to `formats` (from formats_for) finds codes of
+    type `symbology` (a Detection's), e.g. "MicroQRCode" is read with "QRCode".
+    Always True for None (every type)."""
+    if formats is None or _zxing is None:
+        return True
+    try:
+        return symbology in _names_read(formats)
+    except Exception:   # a zxing-cpp without barcode_formats_list: assume it is read
+        return True
+
+
+def decode_detections(frame_bgr, formats=None) -> list[Detection]:
+    """Decode every readable code in the image (BGR or grey), keeping its
+    position. `formats` (from formats_for) limits the barcode types looked
+    for; None looks for every type."""
+    return _decode(frame_bgr, formats)
 
 
 def decode_barcodes(frame_bgr) -> list[str]:
@@ -204,7 +278,7 @@ def _shift(rect, dx, dy):
     return left + dx, top + dy, width, height
 
 
-def scan_frame(frame, roi_pixels=None, check_unreadable=True) -> ScanResult:
+def scan_frame(frame, roi_pixels=None, check_unreadable=True, formats=None) -> ScanResult:
     """Decode the scan area of a Frame; positions come back in frame pixels.
 
     roi_pixels is (left, top, width, height) or None to scan the whole frame.
@@ -212,7 +286,9 @@ def scan_frame(frame, roi_pixels=None, check_unreadable=True) -> ScanResult:
     and a thin 1D barcode keeps its full sensor resolution.
 
     check_unreadable adds the (slower) "is there a barcode I cannot read?"
-    probe when nothing decoded.
+    probe when nothing decoded. formats: see decode_detections; a barcode
+    the probe sees is looked for with every type before it counts as
+    unreadable, as it may just be of a type `formats` leaves out.
     """
     if roi_pixels is None:
         roi_pixels = (0, 0, frame.width, frame.height)
@@ -220,27 +296,31 @@ def scan_frame(frame, roi_pixels=None, check_unreadable=True) -> ScanResult:
     if image is None:
         return ScanResult([], None)
 
+    decoded = decode_detections(image, formats)
+    unreadable = None
+    if not decoded and check_unreadable:
+        found = locate_unreadable_barcode(image)
+        if found is not None and formats is not None:
+            decoded = decode_detections(image)
+        if found is not None and not decoded:
+            unreadable = _shift(found, left, top)
     detections = [
         Detection(d.text, _shift(d.rect, left, top), d.symbology,
                   tuple((x + left, y + top) for x, y in d.corners))
-        for d in decode_detections(image)
+        for d in decoded
     ]
-    unreadable = None
-    if not detections and check_unreadable:
-        found = locate_unreadable_barcode(image)
-        if found is not None:
-            unreadable = _shift(found, left, top)
     return ScanResult(detections, unreadable)
 
 
-def read_upright(frame, box, margin: float = 0.03) -> list[Detection]:
+def read_upright(frame, box, margin: float = 0.03, formats=None) -> list[Detection]:
     """Decode a board after turning it upright; positions come back in frame pixels.
 
     A 1D barcode is read along straight lines across the picture. A long,
     thin SN barcode tilted more than a few degrees is crossed by no line from
     end to end, so it is missed however sharp it is. Turning the board
     upright by its outline (`box`, a board_geometry.BoardBox) fixes that.
-    Only the board's own rectangle of the frame is debayered.
+    Only the board's own rectangle of the frame is debayered. formats: see
+    decode_detections.
     """
     import math
 
@@ -266,7 +346,7 @@ def read_upright(frame, box, margin: float = 0.03) -> list[Detection]:
                 float(back[1, 0] * x + back[1, 1] * y + back[1, 2] + top))
 
     found = []
-    for d in decode_detections(upright):
+    for d in decode_detections(upright, formats):
         quad = d.corners
         if not quad:  # a backend without corners: the rect's, in reading order
             x, y, w, h = d.rect

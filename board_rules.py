@@ -14,7 +14,7 @@ import re
 from dataclasses import dataclass
 
 _TWO_D = {"QRCODE", "MICROQRCODE", "RMQRCODE", "DATAMATRIX", "AZTEC", "PDF417",
-          "COMPACTPDF417", "MAXICODE", "QR", "MICROQR", "RMQR", "QRCODEMODEL2"}
+          "COMPACTPDF417", "MICROPDF417", "MAXICODE", "QR", "MICROQR", "RMQR", "QRCODEMODEL2"}
 
 
 def _normalise(symbology: str) -> str:

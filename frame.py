@@ -1,8 +1,8 @@
 """One camera frame, plus the conversions the app needs from it.
 
-The MV-CS200-10UC delivers a raw 8-bit Bayer mosaic (about 20 MB at full
-resolution). Converting all of that to BGR costs ~60 MB and tens of
-milliseconds, so the app never does it unless it has to:
+The camera delivers a raw 8-bit Bayer mosaic (about 26 MB at full resolution
+on the 26 MP MV-CH250-90VC). Converting all of that to BGR costs ~79 MB and
+tens of milliseconds, so the app never does it unless it has to:
 
   crop_bgr()  debayers only the scan-area crop used for barcode decoding
   preview()   debayers + shrinks for the on-screen view

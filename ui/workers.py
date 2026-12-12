@@ -84,6 +84,7 @@ class VisionWorker(QThread):
         self._camera = camera
         self._profile = copy.deepcopy(profile or Profile())
         self._scanning = True
+        self._show_all = False   # read every barcode type (the *Show every barcode* setup aid)
         self._view = None     # viewport.VisibleArea while the live view is zoomed in
         self.generation = 0   # bumped whenever the scan settings change
         self._errors = app_log.Throttle(app_log.get("vision"))
@@ -101,6 +102,11 @@ class VisionWorker(QThread):
     def set_scanning(self, scanning: bool):
         self._scanning = scanning
         self.generation += 1
+
+    def set_show_all(self, show_all: bool):
+        """Read every barcode type, not only the product's (for writing
+        profile rules). Not a scan setting: results already queued stay valid."""
+        self._show_all = show_all
 
     def set_view(self, area):
         """What the zoomed-in live view shows (None = whole frame). Not a scan
@@ -154,10 +160,14 @@ class VisionWorker(QThread):
 
         area = roi_mod.Roi.from_list(profile.scan_area)
         pixels = roi_mod.to_pixels(area, frame.width, frame.height) if area else None
-        read = self._reader.read(frame, bgr, scale, profile, pixels, probe)
+        read = self._reader.read(frame, bgr, scale, profile, pixels, probe, show_all=self._show_all)
         for box in read.upright:
             self._notes.info("upright", "A board was read after turning it upright "
                                         f"(board at {tilt_degrees(box):.0f} degrees)", time.monotonic())
+        for name in read.learned:
+            self._notes.info(f"learned {profile.name} {name}",
+                             f"'{profile.name}' uses {name} codes: they are read on every scan from now on",
+                             time.monotonic())
         scan = read.scan
         for board in scan.boards:   # sharpness of each SN label at full resolution, exposure on the preview
             board.quality = quality.measure(frame, bgr, scale, board)

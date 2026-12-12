@@ -458,13 +458,15 @@ any unexpected error with its details. One file per day, the last 30 days are ke
 | Barcode gone before re-capture | How long the boards must be out of view before they can be captured again |
 | Identical reads required | How many times an SN must be read on a board before it counts |
 | **Alerts** tab | The red banner, its beep, *Alert after*, and Hold + alert / Hold silently / Ignore for each problem (see *Alerts*) |
-| Show every barcode | Draws every code, not just the SNs: a setup aid for writing profile rules |
+| Show every barcode | Draws every code, not just the SNs, and reads every barcode type on every scan (slower): a setup aid for writing profile rules |
 | **Open log folder** | Opens `logs\` (see *Log*) |
 
 Settings are stored in `settings.json` next to the app (created on first run, not
-tracked by git). If the camera refuses a setting, an amber **"N camera settings not
-applied"** label appears next to the camera name; `python list_cameras.py --features`
-shows what it supports.
+tracked by git). It is written whole and then swapped in, so a power cut while saving
+leaves the old file; one that cannot be read is kept as `settings.json.bak` and the
+defaults are used (the same goes for `profiles.json`). If the camera refuses a setting,
+an amber **"N camera settings not applied"** label appears next to the camera name;
+`python list_cameras.py --features` shows what it supports.
 
 ## Camera notes
 
@@ -473,7 +475,10 @@ shows what it supports.
 - The app asks the camera for raw **8-bit Bayer** and converts it itself, which is the
   lightest format over USB. Only the scan area is converted for reading and only the
   saved picture at full size, so the window stays responsive. Measured on a 26 MP frame
-  in the sandbox: reading the whole picture ~0.5 s, a scan area around a panel ~0.08 s.
+  in the sandbox (4 cores), whole picture: nine cut boards, four of them at an angle,
+  ~0.19 s a scan with the outlines (~0.8 s in 1.6.0, which looked for every barcode
+  type); a panel of eight with its 2D code ~0.27 s. A scan area round the boards is
+  faster still.
 - Use manual or fixed focus; autofocus hunting between shots gives inconsistent sharpness.
 
 ## Getting a clear picture
@@ -498,6 +503,15 @@ example, to train or measure on the images); otherwise JPEG is the sensible defa
 Decoding uses `zxing-cpp` (QR, DataMatrix, Code128, Code39, Aztec, PDF417, EAN/UPC, ITF
 and more). If it is not installed the app falls back to pyzbar, then to OpenCV (QR
 codes only); the active decoder is shown above the live view.
+
+Looking for every type zxing-cpp knows takes most of a scan's time on a 26 MP picture,
+so a scan looks only for the types the product needs: every 1D type for a 1D SN,
+DataMatrix and QR (Micro QR and rMQR included) for a 2D SN, and DataMatrix and QR for
+the panel code. While something is missing (no boards, a board without SN, no panel
+code) every type is read once every 3 seconds; an SN or panel code of another type found
+that way (a PDF417 panel code, say) is read on every scan from then on, and the log
+says so. *Show every barcode* reads every type on every scan. (zxing-cpp older than 3.0
+cannot be told which types to read, so it reads every type: `pip install -U zxing-cpp`.)
 
 A linear (1D) barcode needs roughly **2 pixels per narrow bar** to decode. When the app
 sees a barcode it cannot read, it says so (**BARCODE UNREADABLE**, amber dashed box). If
@@ -565,6 +579,12 @@ to **Ignore** in **Settings → Alerts**.
 the waiting rows are written within 20 seconds. To look at today's report while
 capturing, open a copy of it.
 
+**SAVE FAILED stays on**: the picture was not saved, and the message says why (the output
+folder is missing or read-only, the disk is full...). Fix it, then press **Capture
+anyway**; or take the boards away and put them back. If `profiles.json` or
+`settings.json` cannot be written, the change still applies until the app is closed and
+`logs\app.log` says why.
+
 **The .exe does not start, or closes at once**: look in `logs\app.log` next to the exe,
 run `BarcodeCapture.exe --self-test --report self-test.txt`, and make sure the folder is
 writable (not under `C:\Program Files`).
@@ -576,7 +596,7 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
-The suite (480 tests) needs no hardware and no display, and runs on Windows on every
+The suite (505 tests) needs no hardware and no display, and runs on Windows on every
 push (GitHub Actions, before the .exe is built). Board finding, numbering, rules,
 tracking, the capture logic and saving run on synthetic boards drawn by
 `synthetic_boards.py`; the window is driven end to end with a stage camera. The Hikrobot

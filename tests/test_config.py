@@ -51,6 +51,41 @@ def test_corrupt_file_falls_back_to_defaults(tmp_path, monkeypatch):
     assert config.load_settings() == config.DEFAULT_SETTINGS
 
 
+def test_a_file_that_cannot_be_read_is_kept_as_a_backup_not_overwritten(tmp_path, monkeypatch):
+    path = _use_temp_settings(tmp_path, monkeypatch)
+    broken = b'{"output_dir": "D:/Boards", "jpeg_quality": 9\xff\xfe'    # cut off, and not even UTF-8
+    path.write_bytes(broken)
+
+    assert config.load_settings() == config.DEFAULT_SETTINGS
+    assert (tmp_path / "settings.json.bak").read_bytes() == broken
+    assert json.loads(path.read_text(encoding="utf-8")) == config.DEFAULT_SETTINGS
+
+
+def test_a_save_cut_short_leaves_the_old_file(tmp_path, monkeypatch):
+    path = _use_temp_settings(tmp_path, monkeypatch)
+    config.save_settings({"output_dir": "D:/Boards"})
+
+    def power_cut(src, dst):
+        raise OSError("power cut")
+
+    monkeypatch.setattr(config.os, "replace", power_cut)
+    try:
+        config.save_settings({"output_dir": "E:/Other"})
+    except OSError:
+        pass
+    assert json.loads(path.read_text(encoding="utf-8")) == {"output_dir": "D:/Boards"}
+
+
+def test_a_settings_folder_that_cannot_be_written_does_not_stop_the_app(tmp_path, monkeypatch):
+    _use_temp_settings(tmp_path, monkeypatch)
+
+    def read_only(settings):
+        raise PermissionError("read-only folder")
+
+    monkeypatch.setattr(config, "save_settings", read_only)
+    assert config.load_settings() == config.DEFAULT_SETTINGS
+
+
 def test_non_object_json_falls_back_to_defaults(tmp_path, monkeypatch):
     path = _use_temp_settings(tmp_path, monkeypatch)
     path.write_text("[1, 2, 3]")

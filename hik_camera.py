@@ -1,4 +1,4 @@
-"""Hikrobot USB3 Vision camera (MV-CS200-10UC) through the MVS SDK.
+"""Hikrobot USB3 Vision camera (e.g. the 26 MP MV-CH250-90VC) through the MVS SDK.
 
 The camera is not a UVC webcam, so OpenCV cannot open it. It is driven with
 Hikrobot's own SDK: the MVS installer provides MvCameraControl.dll and a
@@ -432,7 +432,8 @@ class HikCamera:
         }
 
     def _choose_pixel_format(self):
-        """Prefer 8-bit raw Bayer: 20 MB/frame instead of 60 MB over USB."""
+        """Prefer 8-bit raw Bayer: one byte a pixel over USB instead of three
+        (26 MB a frame instead of 79 MB at 26 MP)."""
         value = self._sdk.MVCC_ENUMVALUE()
         ctypes.memset(ctypes.byref(value), 0, ctypes.sizeof(value))
         if self._cam.MV_CC_GetEnumValue("PixelFormat", value) != 0:

@@ -72,7 +72,7 @@ jobs:
           "VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           Copy-Item README.md "dist\BarcodeCapture\README.md"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: BarcodeCapture-${{ env.VERSION }}-windows
           path: dist/BarcodeCapture

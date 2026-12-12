@@ -4,9 +4,11 @@ __pycache__/
 # Per-machine config, written by the app at runtime. Tracking it makes every
 # launch dirty the working tree and blocks git pull.
 settings.json
+settings.json.bak
 profiles.json
 profiles.json.bak
 profiles_demo.json
+*.json.part
 .pytest_cache/
 .venv/
 venv/

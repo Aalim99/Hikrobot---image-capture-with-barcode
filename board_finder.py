@@ -29,24 +29,40 @@ from board_geometry import BoardBox
 
 MIN_AREA_FRACTION = 0.0015   # of the picture: anything smaller is not a board
 SIZE_RANGE = (0.35, 2.8)     # accepted area, relative to the typical board
+LAB_WEIGHTS = (0.6, 1.0, 1.0)   # lighting changes L more than colour
+PAD = 2                      # pixels round a blob's own part of the picture (the watershed
+                             # turns the edge of the picture it is given into boundary)
 
 
 def _background_colour(lab, strip: int):
     edge = np.concatenate([lab[:strip].reshape(-1, 3), lab[-strip:].reshape(-1, 3),
-                           lab[:, :strip].reshape(-1, 3), lab[:, -strip:].reshape(-1, 3)])
+                           lab[:, :strip].reshape(-1, 3), lab[:, -strip:].reshape(-1, 3)]).astype(np.float32)
     ref = np.median(edge, axis=0)
     # refine on the dominant colour only, so a fixture corner in view does not skew it
     close = edge[np.linalg.norm(edge - ref, axis=1) < 25]
     return np.median(close, axis=0) if len(close) > len(edge) * 0.2 else ref
 
 
+def _differs(lab, ref, tolerance):
+    """Uint8 mask (0/1) of the pixels of `lab` (8-bit Lab) further than
+    `tolerance` from the colour `ref`, L weighted less (LAB_WEIGHTS).
+
+    Each channel is 8-bit, so its share of the distance comes from a
+    256-entry table: the same numbers as working it out pixel by pixel,
+    about 7 times faster."""
+    values = np.arange(256, dtype=np.float32)
+    squared = None
+    for channel, background, weight in zip(cv2.split(lab), ref, LAB_WEIGHTS):
+        share = cv2.LUT(channel, ((values - background) * np.float32(weight)) ** 2)
+        squared = share if squared is None else cv2.add(squared, share)
+    return (np.sqrt(squared) > tolerance).astype(np.uint8)
+
+
 def foreground_mask(image_bgr, tolerance: float = 18.0):
     """Uint8 mask (0/1) of everything that is not the plain background."""
-    lab = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2LAB).astype(np.float32)
+    lab = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2LAB)
     h, w = lab.shape[:2]
-    ref = _background_colour(lab, max(4, min(h, w) // 100))
-    diff = (lab - ref) * np.array([0.6, 1.0, 1.0], np.float32)   # lighting changes L more than colour
-    fg = (np.sqrt((diff ** 2).sum(axis=2)) > tolerance).astype(np.uint8)
+    fg = _differs(lab, _background_colour(lab, max(4, min(h, w) // 100)), tolerance)
 
     k = max(3, (min(h, w) // 250) | 1)
     fg = cv2.morphologyEx(fg, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (k, k)))
@@ -57,13 +73,12 @@ def foreground_mask(image_bgr, tolerance: float = 18.0):
     return cv2.morphologyEx(filled, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (k2, k2)))
 
 
-def _split_by_seeds(blob, seeds):
+def _split_by_seeds(blob, seeds, radius):
     """Watershed a blob holding several boards, one marker per seed."""
     dist = cv2.distanceTransform(blob, cv2.DIST_L2, 5)
     elevation = cv2.normalize(-dist, None, 0, 255, cv2.NORM_MINMAX).astype(np.uint8)
     markers = np.zeros(blob.shape, np.int32)
     markers[blob == 0] = 1
-    radius = max(2, int(min(blob.shape) * 0.01))
     for i, (x, y) in enumerate(seeds):
         cv2.circle(markers, (int(x), int(y)), radius, i + 2, -1)
     regions = cv2.watershed(cv2.cvtColor(elevation, cv2.COLOR_GRAY2BGR), markers)
@@ -78,35 +93,43 @@ def find_separate_boards(image_bgr, scale: float, seeds=(), tolerance: float = 1
     seeds      SN code centres in full-frame pixels, ONE per board (used to split
                touching boards - passing every code on a label would split a
                board into pieces)
+
+    Each blob is worked on in its own part of the picture (its bounding box
+    plus PAD), not the whole picture: the same outlines, several times faster.
     """
     h, w = image_bgr.shape[:2]
     fg = foreground_mask(image_bgr, tolerance)
     seeds_small = [(x * scale, y * scale) for x, y in seeds
                    if 0 <= x * scale < w and 0 <= y * scale < h]
+    radius = max(2, int(min(h, w) * 0.01))     # of a seed's marker
 
     count, labels, stats, _ = cv2.connectedComponentsWithStats(fg)
     min_area = MIN_AREA_FRACTION * h * w
-    blobs = []   # (mask, seeded)
+    blobs = []   # (mask of the blob's part of the picture, that part's top-left, seeded)
     for label in range(1, count):
         if stats[label, cv2.CC_STAT_AREA] < min_area:
             continue
-        blob = (labels == label).astype(np.uint8)
-        inside = [s for s in seeds_small if blob[int(s[1]), int(s[0])]]
+        left, top, width, height = (int(v) for v in stats[label, :4])
+        x0, y0 = max(0, left - PAD), max(0, top - PAD)
+        x1, y1 = min(w, left + width + PAD), min(h, top + height + PAD)
+        blob = (labels[y0:y1, x0:x1] == label).astype(np.uint8)
+        inside = [(x - x0, y - y0) for x, y in seeds_small
+                  if x0 <= int(x) < x1 and y0 <= int(y) < y1 and blob[int(y) - y0, int(x) - x0]]
         if len(inside) >= 2:
-            blobs.extend((part, True) for part in _split_by_seeds(blob, inside) if part.any())
+            blobs.extend((part, (x0, y0), True) for part in _split_by_seeds(blob, inside, radius) if part.any())
         else:
-            blobs.append((blob, bool(inside)))
+            blobs.append((blob, (x0, y0), bool(inside)))
     if not blobs:
         return []
 
-    areas = np.array([float(b.sum()) for b, _ in blobs])
-    seeded = areas[[s for _, s in blobs]] if any(s for _, s in blobs) else areas[areas > areas.max() * 0.2]
+    areas = np.array([float(cv2.countNonZero(b)) for b, _, _ in blobs])
+    seeded = areas[[s for _, _, s in blobs]] if any(s for _, _, s in blobs) else areas[areas > areas.max() * 0.2]
     typical = float(np.median(seeded))
     boxes = []
-    for (blob, _), area in zip(blobs, areas):
+    for (blob, offset, _), area in zip(blobs, areas):
         if not (SIZE_RANGE[0] * typical <= area <= SIZE_RANGE[1] * typical):
             continue
-        contours, _ = cv2.findContours(blob, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        contours, _ = cv2.findContours(blob, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE, offset=offset)
         if not contours:
             continue
         contour = max(contours, key=cv2.contourArea)

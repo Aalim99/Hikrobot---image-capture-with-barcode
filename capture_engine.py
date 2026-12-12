@@ -15,7 +15,9 @@ States:
 After a capture the scene is suppressed (won't retrigger) until the scan area
 has been empty for `lost_reset` seconds. That is what lets the same boards be
 captured again later as a new attempt_N for a genuine re-scan, without
-spamming attempts while they just sit there.
+spamming attempts while they just sit there. When the save failed, those
+boards show "failed" (not "already") until they are taken away or saved
+(Capture anyway).
 
 A scene whose gaps are set to Ignore (an unread SN, a missing panel code;
 see alerts.py) can be captured with them. An SN read a moment later fills
@@ -94,6 +96,7 @@ class CaptureEngine:
         self._flash_until = 0.0
         self._flash_ok = True
         self._flash_text = ""
+        self._failed = ""          # why the last capture was not saved ("" once one is saved)
 
     # ---------- inputs ----------
 
@@ -149,12 +152,14 @@ class CaptureEngine:
 
     def report_saved(self, title: str, attempt: int, now: float):
         self._saving = False
+        self._failed = ""
         self._flash_ok = True
         self._flash_text = f"{title}  attempt {attempt}"
         self._flash_until = now + FLASH_SECONDS
 
     def report_failed(self, message: str, now: float):
         self._saving = False
+        self._failed = message
         self._flash_ok = False
         self._flash_text = message
         self._flash_until = now + FLASH_SECONDS * 2
@@ -223,6 +228,9 @@ class CaptureEngine:
         if blocked:
             return Tick(Status("blocked", detail=blocked))
         if ready is not None:
+            if self._failed:
+                return Tick(Status("failed", scene, detail=f"Not saved: {self._failed} - fix it, then press "
+                                                           "Capture anyway, or take the boards away"))
             return Tick(Status("already", scene))
         if not scene.empty:
             return self._incomplete(now, scene)

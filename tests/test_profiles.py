@@ -36,6 +36,27 @@ def test_corrupt_file_is_kept_as_backup_not_lost(tmp_path):
     assert len(store.profiles) == 1
 
 
+def test_a_save_cut_short_leaves_the_old_profiles(tmp_path, monkeypatch):
+    import profiles
+
+    path = tmp_path / "profiles.json"
+    store = ProfileStore([Profile(name="Product A")], "Product A", path)
+    store.save()
+    before = path.read_text(encoding="utf-8")
+
+    def power_cut(src, dst):
+        raise OSError("power cut")
+
+    monkeypatch.setattr(profiles.os, "replace", power_cut)
+    store.put(Profile(name="Product B"))
+    try:
+        store.save()
+    except OSError:
+        pass
+    assert path.read_text(encoding="utf-8") == before
+    assert ProfileStore.load(path).names == ["Product A"]
+
+
 def test_unknown_keys_and_bad_values_are_tolerated():
     p = Profile.from_dict({"name": "X", "board_code": "3d", "expected_boards": "-2", "future_option": 1,
                            "scan_area": "nonsense", "geometry": [1, 2], "background_tolerance": "x"})

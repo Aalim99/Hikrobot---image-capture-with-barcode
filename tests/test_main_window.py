@@ -19,6 +19,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 import openpyxl
 
 import alerts
+import capture_engine
 import capture_report
 import config
 import quality
@@ -152,7 +153,7 @@ class Rig:
                       int(rect.top() + frame_y / SIZE[1] * rect.height()))
 
 
-def make_rig(qapp, tmp_path, monkeypatch, profile):
+def make_rig(qapp, tmp_path, monkeypatch, profile, **settings_changed):
     monkeypatch.setattr(config, "SETTINGS_PATH", tmp_path / "settings.json")
     monkeypatch.setattr(sn_list, "SN_LISTS_DIR", tmp_path / "sn_lists")
     boxes = []
@@ -166,7 +167,7 @@ def make_rig(qapp, tmp_path, monkeypatch, profile):
 
     settings = config.load_settings()
     settings.update(output_dir=str(tmp_path / "captures"), capture_delay_seconds=0.3,
-                    barcode_lost_reset_seconds=0.6, alert_delay_seconds=0.4)
+                    barcode_lost_reset_seconds=0.6, alert_delay_seconds=0.4, **settings_changed)
     store = ProfileStore.load(tmp_path / "profiles.json")
     store.put(profile)
     store.set_active(profile.name)
@@ -609,25 +610,76 @@ def test_typed_single_board_capture(cut_rig):
     assert cut_rig.win.manual_entry.text() == ""
 
 
-def test_save_failure_is_reported(cut_rig, tmp_path):
+def test_save_failure_is_reported_until_capture_anyway_saves(cut_rig, tmp_path, monkeypatch):
+    monkeypatch.setattr(capture_engine, "FLASH_SECONDS", 0.2)
+    win = cut_rig.win
     blocker = tmp_path / "not_a_folder"
     blocker.write_text("x")
-    cut_rig.win.settings["output_dir"] = str(blocker)
+    win.settings["output_dir"] = str(blocker)
     image, _ = cut_scene(SIX, size=SIZE)
     cut_rig.show(image)
     cut_rig.arm()
     assert wait_until(lambda: any(kind == "critical" for kind, _ in cut_rig.boxes))
-    assert cut_rig.win.session_count == 0
+    assert win.session_count == 0
+    pump(700)          # the red flash is over, the boards are still there: never "already captured"
+    assert win.pill.text().endswith("SAVE FAILED") and win.detail_label.text().startswith("Not saved: ")
+
+    win.settings["output_dir"] = str(tmp_path / "captures")    # the operator fixes the folder
+    win.anyway_btn.click()
+    assert wait_until(lambda: win.session_count == 1)
+    assert wait_until(lambda: win.pill.text().endswith("ALREADY CAPTURED"))
+    assert (cut_rig.captures / SIX[0] / f"{SIX[0]}_attempt_1.jpg").exists()
+
+
+def test_a_profiles_file_that_cannot_be_written_does_not_stop_a_capture(cut_rig, monkeypatch, caplog):
+    def locked():
+        raise PermissionError("profiles.json is open in another program")
+
+    monkeypatch.setattr(cut_rig.win.profiles, "save", locked)
+    image, _ = cut_scene(SIX, size=SIZE)
+    cut_rig.show(image)
+    cut_rig.arm()
+    assert wait_until(lambda: cut_rig.win.session_count == 1)
+    assert "Could not save the product profiles" in caplog.text
+    assert not [kind for kind, _ in cut_rig.boxes if kind == "warning"]     # no box in the middle of a capture
+
+
+def test_settings_that_cannot_be_saved_still_apply_and_say_so(cut_rig, monkeypatch):
+    def read_only(settings):
+        raise PermissionError("settings.json is read-only")
+
+    monkeypatch.setattr(config, "save_settings", read_only)
+    cut_rig.win._apply_settings({"capture_delay_seconds": 3.0})
+    assert cut_rig.win.engine.capture_delay == 3.0
+    assert [a[1] for kind, a in cut_rig.boxes if kind == "warning"] == ["Settings not saved"]
 
 
 def test_settings_reach_the_engine_tracker_and_camera(cut_rig):
     win = cut_rig.win
+    assert not win.worker._show_all
     win._apply_settings({"capture_delay_seconds": 3.0, "alert_delay_seconds": 5.0, "barcode_stable_reads": 4,
                          "show_all_barcodes": True})
     assert (win.engine.capture_delay, win.engine.alert_delay, win.tracker.stable_reads) == (3.0, 5.0, 4)
-    assert win.view._show_codes is True
+    assert win.view._show_codes is True and win.worker._show_all is True   # every code drawn, every type read
     win._apply_settings({"white_balance": "auto"})
     assert cut_rig.camera.applied and cut_rig.camera.applied[-1].white_balance == "auto"
+
+
+def test_show_every_barcode_from_the_last_session_reads_every_type(qapp, tmp_path, monkeypatch):
+    asked = []
+    real = board_reader.BoardReader.read
+
+    def read(self, *args, show_all=False, **kwargs):
+        asked.append(show_all)
+        return real(self, *args, show_all=show_all, **kwargs)
+
+    monkeypatch.setattr(board_reader.BoardReader, "read", read)
+    rig = make_rig(qapp, tmp_path, monkeypatch, Profile(name="Cut product", panel_enabled=False),
+                   show_all_barcodes=True)
+    try:
+        assert wait_until(lambda: asked) and all(asked) and rig.win.view._show_codes is True
+    finally:
+        rig.win.close()
 
 
 def test_camera_warnings_are_visible_then_clear(cut_rig):

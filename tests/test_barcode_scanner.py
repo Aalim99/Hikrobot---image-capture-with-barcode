@@ -1,13 +1,17 @@
+import logging
 import math
 
 import numpy as np
 import pytest
 
+import barcode_scanner
 from barcode_scanner import (
     StableBarcodeDetector,
     decode_barcodes,
     decode_detections,
+    formats_for,
     read_upright,
+    reads_type,
     scan_frame,
 )
 from board_geometry import BoardBox, code_axis, code_center
@@ -150,6 +154,93 @@ def test_scan_frame_skips_the_unreadable_probe_when_not_asked():
     bar = resize_to_width(linear_image("code128", "SN-PCB-000123"), 240)
     frame = bgr_frame(scene(1920, 1080, [(bar, (800, 450))]))
     assert scan_frame(frame, (700, 350, 500, 400), check_unreadable=False).unreadable_rect is None
+
+
+# ---------- reading only the barcode types the product needs ----------
+
+def _limited():
+    """Reading only some barcode types needs zxing-cpp 3 (its "AllLinear" group)."""
+    zxingcpp = pytest.importorskip("zxingcpp")
+    if not hasattr(zxingcpp.BarcodeFormat, "AllLinear"):
+        pytest.skip("zxing-cpp older than 3.0 reads every barcode type")
+
+
+def _names(formats):
+    return sorted(kind.name for kind in formats)
+
+
+def test_a_product_reads_only_the_barcode_types_it_needs():
+    _limited()
+    assert _names(formats_for("1d", False)) == ["AllLinear"]
+    assert _names(formats_for("2d", False)) == ["DataMatrix", "QRCode"]
+    assert _names(formats_for("1d", True)) == ["AllLinear", "DataMatrix", "QRCode"]   # + the panel code
+    assert _names(formats_for("2d", True)) == ["DataMatrix", "QRCode"]
+    assert _names(formats_for("1d", False, ["PDF417", "PDF417", "NoSuchType"])) == ["AllLinear", "PDF417"]
+
+
+def test_which_codes_a_limited_read_finds():
+    _limited()
+    linear, matrix = formats_for("1d", False), formats_for("2d", False)
+    assert reads_type(linear, "Code128") and not reads_type(linear, "QRCode")
+    assert reads_type(matrix, "MicroQRCode") and reads_type(matrix, "DataMatrix")
+    assert not reads_type(matrix, "PDF417") and not reads_type(matrix, "Code128")
+    assert reads_type(None, "PDF417")
+
+
+def _sn_and_panel_code():
+    return bgr_frame(scene(1600, 800, [(linear_image("code128", "12349524"), (100, 150)),
+                                       (qr_image("PANEL-0001", 300), (1100, 250))]))
+
+
+def test_a_scan_limited_to_1d_types_reads_the_sn_but_not_the_qr_code():
+    _limited()
+    frame = _sn_and_panel_code()
+    assert sorted(d.text for d in scan_frame(frame).detections) == ["12349524", "PANEL-0001"]
+    assert [d.text for d in scan_frame(frame, formats=formats_for("1d", False)).detections] == ["12349524"]
+    assert [d.text for d in scan_frame(frame, formats=formats_for("2d", False)).detections] == ["PANEL-0001"]
+
+
+def test_a_barcode_of_a_type_the_product_does_not_use_is_not_called_unreadable():
+    # a product with a 2D SN, and a 1D code in view: before the probe calls
+    # the 1D code unreadable, every type is read
+    _limited()
+    frame = bgr_frame(scene(1400, 800, [(linear_image("code128", "PN1000001"), (300, 150))]))
+    matrix = formats_for("2d", False)
+    assert scan_frame(frame, formats=matrix, check_unreadable=False).detections == []
+    result = scan_frame(frame, formats=matrix)
+    assert [d.text for d in result.detections] == ["PN1000001"] and result.unreadable_rect is None
+
+
+def test_an_older_zxing_cpp_that_refuses_a_list_of_types_reads_every_type(monkeypatch, caplog):
+    _limited()
+    zxingcpp = barcode_scanner._zxing
+    real = zxingcpp.read_barcodes
+
+    def older(image, **kwargs):
+        if "formats" in kwargs:
+            raise TypeError("read_barcodes(): incompatible function arguments")
+        return real(image)
+
+    monkeypatch.setattr(zxingcpp, "read_barcodes", older)
+    monkeypatch.setattr(barcode_scanner, "_formats_refused", False)
+    with caplog.at_level(logging.WARNING):
+        assert [d.text for d in decode_detections(qr_image("SN-OLD-1"), formats_for("1d", False))] == ["SN-OLD-1"]
+    assert formats_for("1d", False) is None          # every type from now on, without asking again
+    assert "reads every type" in caplog.text
+
+
+def test_a_picture_zxing_cpp_cannot_take_does_not_turn_the_barcode_types_off(monkeypatch):
+    _limited()
+    zxingcpp = barcode_scanner._zxing
+
+    def refuse(image, **kwargs):
+        raise TypeError("unsupported image")
+
+    monkeypatch.setattr(zxingcpp, "read_barcodes", refuse)
+    monkeypatch.setattr(barcode_scanner, "_formats_refused", False)
+    with pytest.raises(TypeError):
+        decode_detections(qr_image("SN-1"), formats_for("1d", False))
+    assert formats_for("1d", False) is not None
 
 
 # ---------- boards lying at an angle ----------

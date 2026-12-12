@@ -221,6 +221,34 @@ def test_failed_save_leaves_the_saving_state():
     assert engine.tick(0.3).status.kind == "failed"
 
 
+def test_after_a_failed_save_the_boards_say_not_saved_not_already_captured():
+    engine = make(delay=1.0)
+    see(engine, 0.0, "SN1")
+    engine.tick(0.0)
+    assert sn_of(engine.tick(1.0).capture) == "SN1"
+    engine.report_failed("PermissionError: the output folder is read-only", now=1.2)
+    flash = watch(engine, 1.5, "SN1")
+    assert flash.status.kind == "failed" and flash.status.detail == "PermissionError: the output folder is read-only"
+    later = watch(engine, 1.2 + FLASH_SECONDS * 2 + 1, "SN1")      # the flash is over, the boards still there
+    assert later.status.kind == "failed" and later.capture is None
+    assert later.status.detail.startswith("Not saved: PermissionError") and "Capture anyway" in later.status.detail
+
+
+def test_a_failed_save_ends_once_capture_anyway_saves_or_the_boards_go():
+    engine = make(delay=1.0)
+    engine.begin_capture(key("SN1"), now=0.0)
+    engine.report_failed("disk full", now=0.1)
+    assert watch(engine, 10.0, "SN1").status.kind == "failed"
+    assert sn_of(engine.force_capture(10.1)) == "SN1"           # the operator fixed it: Capture anyway
+    engine.report_saved("SN1", 1, now=10.2)
+    assert watch(engine, 10.2 + FLASH_SECONDS + 1, "SN1").status.kind == "already"
+
+    engine.report_failed("disk full", now=20.0)
+    see(engine, 30.0, None, raw=False)
+    see(engine, 32.0, None, raw=False)                            # taken away for longer than lost_reset
+    assert watch(engine, 32.1, "SN1").status.kind == "countdown"  # back again: a new attempt
+
+
 def test_paused_status_shows_no_stale_barcode():
     engine = make()
     see(engine, 0.0, "SN1")

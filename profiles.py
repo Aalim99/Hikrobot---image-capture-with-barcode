@@ -22,6 +22,7 @@ Stored in profiles.json next to the app (per machine, not tracked by git).
 A broken file is kept as profiles.json.bak rather than silently replaced.
 """
 import json
+import os
 import re
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
@@ -157,8 +158,12 @@ class ProfileStore:
         return cls(profiles, data.get("active", ""), path)
 
     def save(self):
+        """Written whole, then swapped in: a crash or power cut while saving
+        leaves the old file (this runs after every capture)."""
         payload = {"active": self.active, "profiles": [p.to_dict() for p in self.profiles]}
-        self.path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        part = self.path.with_name(self.path.name + ".part")
+        part.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        os.replace(part, self.path)
 
     # ---- access ----
 
