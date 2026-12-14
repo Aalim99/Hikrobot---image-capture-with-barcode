@@ -131,6 +131,11 @@ QCheckBox {{ spacing: 8px; }}
 QCheckBox::indicator {{ width: 18px; height: 18px; border-radius: 5px; border: 1px solid {C['border']}; background: {C['panel_alt']}; }}
 QCheckBox::indicator:checked {{ background: {C['accent']}; border-color: {C['accent']}; }}
 
+QSlider::groove:horizontal {{ background: {C['panel_alt']}; border: 1px solid {C['border']}; height: 6px; border-radius: 3px; }}
+QSlider::sub-page:horizontal {{ background: {C['accent_dim']}; border-radius: 3px; }}
+QSlider::handle:horizontal {{ background: {C['accent']}; width: 16px; margin: -6px 0; border-radius: 8px; }}
+QSlider::handle:horizontal:hover {{ background: #6a9fff; }}
+
 QProgressBar {{ background: {C['panel_alt']}; border: none; border-radius: 5px; max-height: 10px; min-height: 10px; }}
 QProgressBar::chunk {{ background: {C['warn']}; border-radius: 5px; }}
 

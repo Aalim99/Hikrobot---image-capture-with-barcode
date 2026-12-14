@@ -24,6 +24,7 @@ from functools import lru_cache
 import cv2
 
 import app_log
+import barcode_image
 
 KNOWN_BACKENDS = ("zxing-cpp", "pyzbar", "opencv")
 
@@ -262,10 +263,13 @@ def reads_type(formats, symbology: str) -> bool:
         return True
 
 
-def decode_detections(frame_bgr, formats=None) -> list[Detection]:
+def decode_detections(frame_bgr, formats=None, look=None) -> list[Detection]:
     """Decode every readable code in the image (BGR or grey), keeping its
     position. `formats` (from formats_for) limits the barcode types looked
-    for; None looks for every type."""
+    for; None looks for every type. `look` (barcode_image.Look) adjusts the
+    decoder's copy of the picture first (the product's Barcode edit)."""
+    if look is not None and look.active:
+        frame_bgr = barcode_image.apply(barcode_image.to_gray(frame_bgr), look)
     return _decode(frame_bgr, formats)
 
 
@@ -278,7 +282,7 @@ def _shift(rect, dx, dy):
     return left + dx, top + dy, width, height
 
 
-def scan_frame(frame, roi_pixels=None, check_unreadable=True, formats=None) -> ScanResult:
+def scan_frame(frame, roi_pixels=None, check_unreadable=True, formats=None, look=None) -> ScanResult:
     """Decode the scan area of a Frame; positions come back in frame pixels.
 
     roi_pixels is (left, top, width, height) or None to scan the whole frame.
@@ -288,7 +292,8 @@ def scan_frame(frame, roi_pixels=None, check_unreadable=True, formats=None) -> S
     check_unreadable adds the (slower) "is there a barcode I cannot read?"
     probe when nothing decoded. formats: see decode_detections; a barcode
     the probe sees is looked for with every type before it counts as
-    unreadable, as it may just be of a type `formats` leaves out.
+    unreadable, as it may just be of a type `formats` leaves out. look: see
+    decode_detections; the probe looks at the camera's picture.
     """
     if roi_pixels is None:
         roi_pixels = (0, 0, frame.width, frame.height)
@@ -296,12 +301,12 @@ def scan_frame(frame, roi_pixels=None, check_unreadable=True, formats=None) -> S
     if image is None:
         return ScanResult([], None)
 
-    decoded = decode_detections(image, formats)
+    decoded = decode_detections(image, formats, look)
     unreadable = None
     if not decoded and check_unreadable:
         found = locate_unreadable_barcode(image)
         if found is not None and formats is not None:
-            decoded = decode_detections(image)
+            decoded = decode_detections(image, None, look)
         if found is not None and not decoded:
             unreadable = _shift(found, left, top)
     detections = [
@@ -312,15 +317,15 @@ def scan_frame(frame, roi_pixels=None, check_unreadable=True, formats=None) -> S
     return ScanResult(detections, unreadable)
 
 
-def read_upright(frame, box, margin: float = 0.03, formats=None) -> list[Detection]:
+def read_upright(frame, box, margin: float = 0.03, formats=None, look=None) -> list[Detection]:
     """Decode a board after turning it upright; positions come back in frame pixels.
 
     A 1D barcode is read along straight lines across the picture. A long,
     thin SN barcode tilted more than a few degrees is crossed by no line from
     end to end, so it is missed however sharp it is. Turning the board
     upright by its outline (`box`, a board_geometry.BoardBox) fixes that.
-    Only the board's own rectangle of the frame is debayered. formats: see
-    decode_detections.
+    Only the board's own rectangle of the frame is debayered. formats, look:
+    see decode_detections.
     """
     import math
 
@@ -346,7 +351,7 @@ def read_upright(frame, box, margin: float = 0.03, formats=None) -> list[Detecti
                 float(back[1, 0] * x + back[1, 1] * y + back[1, 2] + top))
 
     found = []
-    for d in decode_detections(upright, formats):
+    for d in decode_detections(upright, formats, look):
         quad = d.corners
         if not quad:  # a backend without corners: the rect's, in reading order
             x, y, w, h = d.rect

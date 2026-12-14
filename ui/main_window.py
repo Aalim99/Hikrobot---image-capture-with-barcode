@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizePolicy,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -40,6 +41,7 @@ from capture_engine import CaptureEngine
 from capture_session import sanitize_sn
 from hik_camera import CameraSettings
 from profiles import ProfileStore
+from ui.barcode_edit_panel import BarcodeEditPanel
 from ui.manual_sn_dialog import ManualSnDialog
 from ui.profile_dialog import ProfileDialog
 from ui.search_dialog import SearchDialog
@@ -56,6 +58,7 @@ TICK_MS = 30
 HISTORY_LIMIT = 10
 REPORT_RETRY_MS = 20000   # rows waiting for a report that is open in Excel are retried this often
 STALE_FRAME_SECONDS = 3.0
+SIDEBAR_WIDTH = 330
 CODES_IN_VIEW_SECONDS = 10.0   # Profiles lists the codes read this recently (other types are read every few s)
 ALERT_BEEP_MS = 2500
 
@@ -179,6 +182,7 @@ class MainWindow(QMainWindow):
         self._scene = Scene()
         self._geometry_samples = []
         self._recent_codes = {}     # (text, symbology) -> when last read: "Codes in view" in Profiles
+        self._edit_look = None      # Barcode edit: the barcode image settings being tried
         self._editing = False
         self._dialog_open = False
         self._have_frame = False
@@ -204,6 +208,7 @@ class MainWindow(QMainWindow):
         self._refresh_buttons()
         self.view.set_roi(self.roi)
         self.view.set_show_codes(bool(settings["show_all_barcodes"]))
+        self._show_look()
 
         self.worker = VisionWorker(camera, self.profile, self)
         self.worker.set_show_all(bool(settings["show_all_barcodes"]))
@@ -253,7 +258,20 @@ class MainWindow(QMainWindow):
         left.addWidget(self._build_video_card(), 1)
         left.addWidget(self._build_barcode_card())
         body.addLayout(left, 1)
-        body.addWidget(self._build_sidebar())
+        # the sidebar; Barcode edit (F3) shows its settings panel in its place
+        self.side_stack = QStackedWidget()
+        self.side_stack.setFixedWidth(SIDEBAR_WIDTH)
+        self.side_stack.addWidget(self._build_sidebar())
+        self.edit_panel = BarcodeEditPanel()
+        self.edit_panel.lookChanged.connect(self._look_tried)
+        edit_scroll = QScrollArea()
+        edit_scroll.setObjectName("sidelist")
+        edit_scroll.setWidgetResizable(True)
+        edit_scroll.setFrameShape(QFrame.NoFrame)
+        edit_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        edit_scroll.setWidget(self.edit_panel)
+        self.side_stack.addWidget(edit_scroll)
+        body.addWidget(self.side_stack)
         layout.addLayout(body, 1)
 
         layout.addLayout(self._build_footer())
@@ -335,6 +353,13 @@ class MainWindow(QMainWindow):
             widget.setToolTip(zoom_tip)
             bar.addWidget(widget)
         bar.addSpacing(16)
+        self.look_label = QLabel("")     # the product's barcode image settings, when it has any
+        self.look_label.setStyleSheet(f"color: {C['accent']}; font-size: 9pt; font-weight: 700;")
+        self.look_label.setToolTip("This product's barcode image settings (Barcode edit, F3). They change only "
+                                   "what the barcode reader sees, not the live view or the saved pictures.")
+        self.look_label.hide()
+        bar.addWidget(self.look_label)
+        bar.addSpacing(12)
         decoder = QLabel(f"barcode decoder: {BACKEND_NAME}")
         decoder.setObjectName("hint")
         bar.addWidget(decoder)
@@ -359,7 +384,7 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.alert)
 
         self.view = VideoView()
-        self.view.editChanged.connect(self._refresh_buttons)
+        self.view.editChanged.connect(self._edit_area_changed)
         self.view.editFinished.connect(self._finish_edit)
         self.view.frameClicked.connect(self._on_frame_clicked)
         self.view.panelClicked.connect(self._edit_panel)
@@ -398,7 +423,7 @@ class MainWindow(QMainWindow):
 
     def _build_sidebar(self):
         side = QWidget()
-        side.setFixedWidth(330)
+        side.setFixedWidth(SIDEBAR_WIDTH)
         layout = QVBoxLayout(side)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(14)
@@ -653,7 +678,7 @@ class MainWindow(QMainWindow):
             self.edit_btn.setText("✓  Done")
             _set_variant(self.edit_btn, "editing")
         else:
-            self.edit_btn.setText("✎  Edit area   (F3)")
+            self.edit_btn.setText("✎  Barcode edit   (F3)")
             _set_variant(self.edit_btn, None)
         self.clear_btn.setVisible(editing)
         self.cancel_btn.setVisible(editing)
@@ -689,7 +714,7 @@ class MainWindow(QMainWindow):
     def _render_status(self, status):
         text, pill_colour, readout_colour = PILLS[status.kind]
         if status.kind == "paused" and self._editing:
-            text, pill_colour = "EDITING SCAN AREA", "warn"
+            text, pill_colour = "BARCODE EDIT", "warn"
         self._set_pill(text, pill_colour)
 
         scene = status.scene if not status.scene.empty else self._scene
@@ -713,7 +738,7 @@ class MainWindow(QMainWindow):
         elif status.kind == "stopped":
             detail = "Press START (F2) to begin capturing"
         elif status.kind == "paused":
-            detail = "Editing the scan area…" if self._editing else "A dialog is open"
+            detail = "Barcode edit: scan area and barcode image…" if self._editing else "A dialog is open"
         elif status.kind == "saving":
             detail = "Writing the images to disk…"
         elif status.kind in ("saved",):
@@ -729,7 +754,7 @@ class MainWindow(QMainWindow):
             detail, detail_colour = "Barcode too small or blurred - move closer or zoom in", "warn"
         elif status.kind == "watching":
             detail = ("Place the boards inside the scan area" if self.roi
-                      else "Place the boards in view (or draw a scan area with  ✎ Edit area)")
+                      else "Place the boards in view (or draw a scan area with  ✎ Barcode edit)")
         self.detail_label.setText(detail)
         self.detail_label.setStyleSheet(f"color: {C[detail_colour]};")
         self.progress.setValue(int(min(max(fraction, 0.0), 1.0) * 1000))
@@ -813,10 +838,18 @@ class MainWindow(QMainWindow):
 
     def _on_result(self, result):
         now = time.monotonic()
+        if (result.tuned is not None) != self._editing:
+            return   # made for the other mode: Barcode edit began or ended since
         self._have_frame = True
         self._result_times.append(now)
         self.view.show_frame(result.preview, *result.frame_size)
         self.view.show_detail(result.detail, result.detail_rect)
+        if result.tuned is not None:   # Barcode edit: the picture follows the sliders even while they move
+            if result.generation == self.worker.generation:
+                with_look, without = result.tuned
+                self.view.set_overlays(with_look, None)
+                self.edit_panel.show_counts(len(with_look), len(without))
+            return
         if result.generation != self.worker.generation or not result.scanned:
             return   # scanned under settings that have since changed (old scan area / profile)
         scan = result.scan
@@ -1220,22 +1253,46 @@ class MainWindow(QMainWindow):
             self._begin_edit()
 
     def _begin_edit(self):
+        """Barcode edit: the scan area, and the barcode image settings with the
+        picture shown the way the barcode reader sees it."""
         self._editing = True
         self._update_pause()
-        self.worker.set_scanning(False)
+        self._edit_look = self.profile.look()
         self.engine.reset_observation()
         self.view.set_overlays([], None)
         self.view.begin_edit()
+        self.edit_panel.set_product(self.profile.name)
+        self.edit_panel.set_look(self._edit_look)
+        self.edit_panel.show_counts(None, None)
+        self.side_stack.setCurrentIndex(1)
+        self.look_label.hide()
+        self.worker.set_tuning(self._edit_look, self.view.working_roi)
         self._refresh_buttons()
+
+    def _look_tried(self, look):
+        if self._editing:
+            self._edit_look = look
+            self.edit_panel.show_counts(None, None)
+            self.worker.set_tuning(look, self.view.working_roi)
+
+    def _edit_area_changed(self):
+        self._refresh_buttons()
+        if self._editing:
+            self.edit_panel.show_counts(None, None)
+            self.worker.set_tuning(self._edit_look, self.view.working_roi)
 
     def _finish_edit(self, commit):
         if not self._editing:
             return
         box = self.view.end_edit(commit)
         self._editing = False
+        self.worker.set_tuning(None)
+        self.side_stack.setCurrentIndex(0)
+        self.view.set_overlays([], None)
         if commit:
-            self._apply_scan_area(box)
-        self.worker.set_scanning(True)
+            self._apply_barcode_edit(box, self._edit_look)
+        self._edit_look = None
+        self._show_look()
         self.engine.reset_observation()
         self._update_pause()
         self._refresh_buttons()
@@ -1253,11 +1310,25 @@ class MainWindow(QMainWindow):
         self._save_profiles()
         self._profile_changed()
 
+    def _apply_barcode_edit(self, box, look):
+        """Done in Barcode edit: the scan area and the barcode image settings become the product's."""
+        if look is not None and look != self.profile.look():
+            LOG.info("Barcode image for %s: %s", self.profile.name, look.summary() or "the camera picture as it is")
+            self.profile.set_look(look)
+        self._apply_scan_area(box)
+
+    def _show_look(self):
+        """The live view's note of the product's barcode image settings, when it has any."""
+        summary = self.profile.look().summary()
+        self.look_label.setText(f"barcode image: {summary}")
+        self.look_label.setVisible(bool(summary) and not self._editing)
+
     # ---------- profiles ----------
 
     def _profile_changed(self):
         """Something about the active profile changed: re-read everything from it."""
         self.worker.set_profile(self.profile)
+        self._show_look()
         self.sn_list = self._load_sn_list()
         self._render_sn_list()
         self.tracker.reset()

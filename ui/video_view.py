@@ -4,8 +4,10 @@ Normal mode shows the committed scan area (the rest of the picture is dimmed
 so it is obvious where the camera is looking for barcodes) plus any barcode
 that was read.
 
-Edit mode lets the operator drag the box: drag on empty space to draw a new
-one, drag inside it to move, drag a handle to resize. All the geometry lives
+Edit mode (Barcode edit) lets the operator drag the box: drag on empty space
+to draw a new one, drag inside it to move, drag a handle to resize. The
+window shows the picture the way the barcode reader sees it meanwhile, with
+every code read marked. All the geometry lives
 in roi.py in normalised image coordinates; this widget only maps the mouse
 between screen space and that.
 
@@ -618,7 +620,7 @@ class VideoView(QWidget):
         if fw <= 0 or fh <= 0:
             return
         visible = self._visible_rect(rect)
-        for det in (self._detections if self._show_codes else ()):
+        for det in (self._detections if self._show_codes or self._editing else ()):
             screen = self._frame_to_screen(det.rect, rect)
             painter.setBrush(Qt.NoBrush)
             painter.setPen(QPen(qcolor("ok"), 3))
@@ -638,12 +640,12 @@ class VideoView(QWidget):
     def _paint_banner(self, painter, rect):
         visible = self._visible_rect(rect)
         if self._editing:
-            self._chip(painter, "Drag to draw the scan area  ·  drag the box to move  ·  drag a handle to resize"
-                       "      Enter = done    Esc = cancel",
+            self._chip(painter, "BARCODE EDIT - the picture as the barcode reader sees it  ·  drag to draw the "
+                       "scan area      Enter = done    Esc = cancel",
                        visible.center().x(), visible.top() + 14, "panel_hi", C["text"], center=True, bounds=visible,
                        border=True)
         elif self._roi is None and (self._scene is None or self._scene.empty) and not self._view.zoomed:
-            self._chip(painter, "No scan area set  -  press  ✎ Edit area  and drag a box around the boards",
+            self._chip(painter, "No scan area set  -  press  ✎ Barcode edit  and drag a box around the boards",
                        visible.center().x(), visible.bottom() - 14, "panel_hi", C["text"], center=True,
                        above=True, bounds=visible, border=True)
 

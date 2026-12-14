@@ -178,7 +178,7 @@ which rule, e.g. *Board 1: read 1234B56B7654321-000008 (DataMatrix), but it is n
 for this product (2D code, pattern ^[A-Z0-9]+$)*. That is only said while no board in
 view has its SN read; otherwise a board without SN is simply **NOT READ**.
 
-The scan area (the box you drag with **Edit area**), the learned board size and the
+The scan area and the barcode image settings (both set in **Barcode edit**), the learned board size and the
 learned normal picture (see *Image quality check*) are stored per profile too.
 Profiles live in `profiles.json` next to the app (not tracked by git). Each profile
 also has its own SN list (see *SN list*).
@@ -239,7 +239,7 @@ python main.py          (or double-click run.bat, or BarcodeCapture.exe)
 |---|---|
 | **PRODUCT** / **Profiles…** | Pick or edit the product profile (rules above) |
 | **START / STOP** (F2) | Arms / disarms auto-capture. While stopped nothing is saved, but reading continues on screen |
-| **Edit area** (F3) | Draw or adjust the scan area: drag on empty space to draw, drag inside to move, drag a handle to resize; Enter = done, Esc = cancel, **Clear box** = scan the whole picture |
+| **Barcode edit** (F3) | The product's scan area and barcode image settings (see *Barcode edit* below). Drag on empty space to draw the scan area, drag inside to move, drag a handle to resize; Enter or **Done** = keep, Esc or **Cancel** = keep the old ones, **Clear box** = scan the whole picture |
 | Click a board | Type or scan its SN (a handheld scanner works like a keyboard). Typed SNs are shown amber and marked `manual` in the files |
 | **Zoom**: mouse wheel, **− / + / Fit** above the picture, or `+` `-` `0` keys | Zooms about the mouse. Drag to move the zoomed picture (right-drag also works while editing the scan area); double-click or `0` = whole frame. Zoomed in, the picture comes straight from the full-resolution frame, so you see the real sensor pixels: good for checking focus and labels. Clicking boards and editing the scan area work while zoomed |
 | **Enter panel code** / red panel chip | Type or scan the panel code when it cannot be read |
@@ -249,6 +249,40 @@ python main.py          (or double-click run.bat, or BarcodeCapture.exe)
 | **Find** box, or Ctrl+F | Search the capture reports for an SN or panel code (see *Capture report and search*) |
 | **Reconnect** (F5) | Re-opens the camera, e.g. after re-plugging a cable |
 | **Settings** | **General**: output folder, camera, timing, **Open log folder**. **Alerts**: the banner and sound, and what to do about each problem |
+
+### Barcode edit
+
+**Barcode edit** (F3) sets, per product, where to look for barcodes (the scan area) and
+how the picture is adjusted before its barcodes are read. While it is on, the live view
+shows the picture **the way the barcode reader sees it** (grey, with the settings
+applied, e.g. inverted when *Invert* is ticked), marks every code read, and the panel on
+the right says how many codes are read in the scan area **with these settings and
+without them** (green = better, amber = worse). Nothing is captured meanwhile.
+
+![Barcode edit: noise reduction makes the specked labels readable, 12 codes instead of 3](docs/barcode-edit.png)
+
+| Setting | For |
+|---|---|
+| Invert | Light code on a dark surface (white print, laser-etched). Needed for **1D** barcodes with light bars; it stops ordinary dark-on-light 1D barcodes being read. QR and DataMatrix are read either way |
+| Brightness | A picture that is too dark or too light |
+| Contrast | A pale, washed-out print |
+| Gamma (mid-tones) | Above 1 lifts dark tones, below 1 darkens light ones, without clipping black or white |
+| Sharpen | A slightly blurred code. Too much makes noise look like code |
+| Even out lighting | Glare or shadow across a glossy label (local contrast) |
+| Noise reduction | Specks: dust, a rough print, sensor noise. **Light** for any code; **Strong** for 2D codes only (it smears thin 1D bars) |
+
+**Done** saves the scan area and the settings into the product's profile; **Cancel**
+(Esc) keeps the old ones; **Reset to the camera picture** turns every setting off. When a
+product has settings, the live view says so above the picture (e.g. *barcode image:
+noise reduction light, brightness -60*).
+
+**Only what the barcode reader sees changes.** The live view in production, the board
+outlines, the quality check (blur / exposure) and the saved pictures all stay the
+camera's own picture. Start with the camera itself (exposure, focus, light; see *Getting
+a clear picture*) and use these settings for what is left. Each setting costs a little
+time on every scan; on a 26 MP frame read straight on: brightness / contrast / gamma
+about +10 ms, sharpen +20 ms, light noise reduction +15 ms, strong +35 ms, even out
+lighting +45 ms (about 90 ms without settings, 165 ms with all of them).
 
 ### What happens automatically
 
@@ -530,6 +564,11 @@ not be read, in the 26 MP camera picture it was.
 
 ## Troubleshooting
 
+**Codes on a noisy, pale, glossy or dark label are not read** (the camera is already as
+good as it gets): open **Barcode edit** (F3), try *Noise reduction*, *Sharpen*, *Even out
+lighting* or *Contrast*, and keep what turns the count green. Light codes on a dark
+surface: *Invert* (1D barcodes need it; QR and DataMatrix do not).
+
 **A board is never found (cut boards)**: make sure it lies on the plain background
 inside the picture; lower *Background difference* in the profile. **Shadows or dirt
 become boards**: raise it.
@@ -612,7 +651,7 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
-The suite (529 tests) needs no hardware and no display, and runs on Windows on every
+The suite (544 tests) needs no hardware and no display, and runs on Windows on every
 push (GitHub Actions, before the .exe is built). Board finding, numbering, rules,
 tracking, the capture logic and saving run on synthetic boards drawn by
 `synthetic_boards.py`; the window is driven end to end with a stage camera. The Hikrobot

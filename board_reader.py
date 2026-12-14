@@ -13,6 +13,10 @@ of a scan's time on a 26 MP frame. While something is missing (no boards, a
 board without SN, no panel code) every type is read once every
 DISCOVER_EVERY_S, and an SN or panel code of another type found that way is
 read on every scan from then on (BoardReader.formats).
+
+Steps 1 and 3 decode the picture adjusted by the product's Barcode edit
+settings (profile.look(), see barcode_image.py); the outlines in step 2 are
+found on the camera's picture.
 """
 import math
 import time
@@ -78,12 +82,14 @@ class BoardReader:
             self._last_full = now
 
         size = (frame.width, frame.height)
-        decoded = scan_frame(frame, pixels, check_unreadable=probe, formats=formats)
+        look = profile.look()      # Barcode edit: the decoder's copy of the picture only
+        decoded = scan_frame(frame, pixels, check_unreadable=probe, formats=formats, look=look)
         detections = decoded.detections
         outlines = None if profile.panel_enabled else self._outlines(detections, preview_bgr, scale, profile, pixels)
         scan = build_scan(detections, profile, outlines, size)
 
-        found, upright = self._read_upright(frame, scan, UPRIGHT_BUDGET_S if budget is None else budget, formats)
+        found, upright = self._read_upright(frame, scan, UPRIGHT_BUDGET_S if budget is None else budget, formats,
+                                            look)
         if found:
             detections = detections + found
             scan = build_scan(detections, profile, outlines, size)
@@ -125,7 +131,7 @@ class BoardReader:
         outlines = find_separate_boards(preview_bgr, scale, seeds, profile.background_tolerance)
         return [b for b in outlines if _inside(pixels, b.center)] if pixels else outlines
 
-    def _read_upright(self, frame, scan, budget, formats=None):
+    def _read_upright(self, frame, scan, budget, formats=None, look=None):
         """Codes on boards that have an outline but no SN yet, read with each
         board turned upright.
 
@@ -149,7 +155,7 @@ class BoardReader:
             self._turn = first + i + 1
             board = todo[(first + i) % len(todo)]
             known = {d.text for d in board.codes}
-            new = [d for d in read_upright(frame, board.box, formats=formats) if d.text not in known]
+            new = [d for d in read_upright(frame, board.box, formats=formats, look=look) if d.text not in known]
             if new:
                 found.extend(new)
                 boxes.append(board.box)

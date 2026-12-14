@@ -17,6 +17,9 @@ work starts:
                    The outline on screen and the saved crop both include it.
   quality_ref      this product's normal sharpness / brightness, learned
                    from boards in good captures (see quality.py)
+  barcode_image    how the picture is adjusted before its barcodes are
+                   decoded (invert, sharpen...; see barcode_image.py), set
+                   in Barcode edit. None = the camera's picture as it is
 
 Stored in profiles.json next to the app (per machine, not tracked by git).
 A broken file is kept as profiles.json.bak rather than silently replaced.
@@ -29,6 +32,7 @@ from pathlib import Path
 
 import quality
 from app_paths import app_dir
+from barcode_image import Look
 
 PROFILES_PATH = app_dir() / "profiles.json"
 
@@ -84,6 +88,7 @@ class Profile:
     background_tolerance: float = 18.0
     outline_buffer: float = DEFAULT_OUTLINE_BUFFER   # extra space round each board, x its shorter side
     quality_ref: dict | None = None
+    barcode_image: dict | None = None     # barcode_image.Look: a dict of what differs from the default
     notes: str = field(default="")
 
     # ---- rules ----
@@ -94,6 +99,13 @@ class Profile:
 
     def panel_regex(self):
         return _compile(self.panel_pattern)
+
+    def look(self) -> Look:
+        """How the picture is adjusted for the barcode reader (Barcode edit)."""
+        return Look.from_dict(self.barcode_image)
+
+    def set_look(self, look: Look):
+        self.barcode_image = look.to_dict() or None
 
     def sn_rule(self) -> str:
         """The SN rule in words, for messages: e.g. "2D code, pattern ^[A-Z0-9]+$"."""
@@ -150,6 +162,7 @@ class Profile:
             profile.quality_ref = None   # damaged, or learned with an older focus measure: learned again
         if not (isinstance(profile.scan_area, list) and len(profile.scan_area) == 4):
             profile.scan_area = None
+        profile.set_look(profile.look())      # damaged or out-of-range values: cleaned, defaults dropped
         return profile
 
 

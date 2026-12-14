@@ -576,8 +576,12 @@ def test_boards_outside_the_scan_area_are_ignored(cut_rig):
 
 def test_editing_the_scan_area_pauses_and_saves_into_the_profile(cut_rig):
     win = cut_rig.win
+    cut_rig.arm()
     win.edit_btn.click()
     assert win._editing and win.engine.paused and not win.start_btn.isEnabled()
+    assert wait_until(lambda: win.pill.text().endswith("BARCODE EDIT"))
+    viewport = win.side_stack.currentWidget().viewport()
+    assert win.edit_panel.minimumSizeHint().width() <= viewport.width()     # nothing cut off at the side
     start, end = cut_rig.pos(100, 100), cut_rig.pos(1000, 700)
     QTest.mousePress(win.view, Qt.LeftButton, Qt.NoModifier, start)
     for i in range(1, 7):
@@ -587,6 +591,67 @@ def test_editing_the_scan_area_pauses_and_saves_into_the_profile(cut_rig):
     assert not win._editing and not win.engine.paused
     assert win.roi.x == pytest.approx(0.05, abs=0.01) and win.roi.right == pytest.approx(0.5, abs=0.01)
     assert ProfileStore.load(cut_rig.tmp_path / "profiles.json").get("Cut product").scan_area == pytest.approx(win.roi.to_list())
+
+
+def specked(image, density=0.03, seed=3):
+    """Salt-and-pepper noise over the whole picture: the labels cannot be read as they are."""
+    out = image.copy()
+    mask = np.random.default_rng(seed).random(image.shape[:2])
+    out[mask < density] = 0
+    out[mask > 1 - density] = 255
+    return out
+
+
+def test_barcode_edit_shows_the_readers_picture_and_saves_its_settings_with_the_area(cut_rig):
+    from barcode_image import Look
+    win = cut_rig.win
+    image, _ = cut_scene(SIX, size=SIZE, angles=[0] * 6)
+    noisy = specked(image)
+    cut_rig.show(noisy)
+    assert wait_until(lambda: len(win._scene.boards) == 6)
+    pump(500)
+    assert not all(b.sn for b in win._scene.boards)          # the specks hide the SNs
+    camera_mean = float(win.view._buffer.mean())
+
+    win.edit_btn.click()                                      # F3
+    assert win._editing and win.side_stack.currentIndex() == 1 and win.edit_btn.text() == "✓  Done"
+    assert win.edit_panel.product.text() == "Cut product"
+    win.edit_panel.invert.setChecked(True)                    # the live view turns inverted
+    assert wait_until(lambda: abs(float(win.view._buffer.mean()) - (255 - camera_mean)) < 8)
+    assert wait_until(lambda: win.edit_panel.count.text() == "0 codes")
+
+    win.edit_panel.invert.setChecked(False)
+    win.edit_panel.denoise.setCurrentIndex(1)
+    win.edit_panel.sliders["brightness"].setValue(-60)
+    assert wait_until(lambda: win.edit_panel.count.text() == "12 codes")
+    assert win.edit_panel.compare.text().startswith("with these settings · ")
+    assert len(win.view._detections) == 12                    # every code read is marked on the picture
+    assert abs(float(win.view._buffer.mean()) - (camera_mean - 60)) < 10
+
+    QTest.keyClick(win.view, Qt.Key_Escape)                   # Cancel keeps the old settings
+    assert not win._editing and win.side_stack.currentIndex() == 0
+    assert win.profile.barcode_image is None and not win.look_label.isVisible()
+    assert wait_until(lambda: abs(float(win.view._buffer.mean()) - camera_mean) < 3)
+
+    win.edit_btn.click()
+    assert win.edit_panel.look() == Look()
+    win.edit_panel.denoise.setCurrentIndex(1)
+    win.edit_panel.sliders["brightness"].setValue(-60)
+    win.edit_btn.click()                                      # Done
+    assert not win._editing and win.profile.look() == Look(brightness=-60, denoise=1)
+    saved = ProfileStore.load(cut_rig.tmp_path / "profiles.json").get("Cut product")
+    assert saved.barcode_image == {"brightness": -60, "denoise": 1}
+    assert win.look_label.isVisible() and win.look_label.text() == "barcode image: noise reduction light, brightness -60"
+
+    # production reads through the settings; the live view and the saved pictures stay the camera's
+    assert wait_until(lambda: len(win._scene.boards) == 6 and all(b.sn for b in win._scene.boards))
+    assert sorted(b.sn for b in win._scene.boards) == sorted(SIX)
+    assert abs(float(win.view._buffer.mean()) - camera_mean) < 3
+    cut_rig.arm()
+    assert wait_until(lambda: win.session_count == 1)
+    full = next(p for p in cut_rig.files("*_full.jpg"))
+    picture = cv2.imdecode(np.fromfile(str(full), np.uint8), cv2.IMREAD_COLOR)
+    assert abs(float(picture.mean()) - float(noisy.mean())) < 3
 
 
 def test_switching_product_changes_the_rules(cut_rig):
