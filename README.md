@@ -272,7 +272,7 @@ without them** (green = better, amber = worse). Nothing is captured meanwhile.
 | Noise reduction | Specks: dust, a rough print, sensor noise. **Light** for any code; **Strong** for 2D codes only (it smears thin 1D bars) |
 
 **Done** saves the scan area and the settings into the product's profile; **Cancel**
-(Esc) keeps the old ones; **Reset to the camera picture** turns every setting off. When a
+(Esc) keeps the old ones; **Reset all** turns every setting off. When a
 product has settings, the live view says so above the picture (e.g. *barcode image:
 noise reduction light, brightness -60*).
 
@@ -651,7 +651,7 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
-The suite (544 tests) needs no hardware and no display, and runs on Windows on every
+The suite (547 tests) needs no hardware and no display, and runs on Windows on every
 push (GitHub Actions, before the .exe is built). Board finding, numbering, rules,
 tracking, the capture logic and saving run on synthetic boards drawn by
 `synthetic_boards.py`; the window is driven end to end with a stage camera. The Hikrobot

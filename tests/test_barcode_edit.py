@@ -252,3 +252,21 @@ def test_the_panel_says_whether_the_settings_help(panel):
     panel.set_look(Look())
     panel.show_counts(1, 1)
     assert panel.count.text() == "1 code" and panel.compare.text() == "with the camera picture as it is"
+
+
+@pytest.mark.parametrize("points", [None, 12.0, 14.0])
+def test_the_panel_fits_the_sidebar_whatever_the_font(qapp, points):
+    # Windows draws its UI font much larger than Linux: nothing in the panel may need more than the sidebar
+    from ui.barcode_edit_panel import BarcodeEditPanel
+    from ui.main_window import SIDEBAR_WIDTH
+    before = qapp.font()
+    if points:
+        bigger = qapp.font()
+        bigger.setPointSizeF(points)
+        qapp.setFont(bigger)
+    try:
+        panel = BarcodeEditPanel()
+        assert panel.minimumSizeHint().width() <= SIDEBAR_WIDTH * 0.75     # room for a larger font still
+        panel.deleteLater()
+    finally:
+        qapp.setFont(before)

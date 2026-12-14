@@ -11,7 +11,6 @@ from PySide6.QtWidgets import (
     QComboBox,
     QFrame,
     QGridLayout,
-    QHBoxLayout,
     QLabel,
     QPushButton,
     QSlider,
@@ -66,12 +65,17 @@ class BarcodeEditPanel(QFrame):
 
         layout.addSpacing(6)
         layout.addWidget(_caption("BARCODE IMAGE"))
-        self.invert = QCheckBox("Invert (light code on a dark label)")
+        # every text here either wraps or is short: the sidebar is narrow, and Windows' font is large
+        self.invert = QCheckBox("Invert")
         self.invert.setToolTip("Dark becomes light and light dark: for white or laser-etched codes on a dark "
                                "surface. Needed for 1D barcodes with light bars; it stops ordinary dark-on-light "
                                "1D barcodes being read. QR and DataMatrix are read either way.")
         self.invert.toggled.connect(self._changed)
         layout.addWidget(self.invert)
+        invert_hint = QLabel("For a light code on a dark surface.")
+        invert_hint.setObjectName("hint")
+        invert_hint.setWordWrap(True)
+        layout.addWidget(invert_hint)
 
         grid = QGridLayout()
         grid.setHorizontalSpacing(8)
@@ -96,25 +100,26 @@ class BarcodeEditPanel(QFrame):
             self.sliders[key], self._values[key] = slider, value
         layout.addLayout(grid)
 
-        row = QHBoxLayout()
         name = QLabel("Noise reduction")
         name.setToolTip("Removes specks. Strong suits 2D codes; it can smear the thin bars of a 1D barcode.")
-        row.addWidget(name)
+        layout.addWidget(name)
         self.denoise = QComboBox()
+        self.denoise.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.denoise.setMinimumContentsLength(8)
         for text, value in DENOISE:
             self.denoise.addItem(text, value)
         self.denoise.setToolTip(name.toolTip())
         self.denoise.currentIndexChanged.connect(self._changed)
-        row.addWidget(self.denoise, 1)
-        layout.addLayout(row)
+        layout.addWidget(self.denoise)
 
-        self.reset_btn = QPushButton("Reset to the camera picture")
+        self.reset_btn = QPushButton("Reset all")
+        self.reset_btn.setToolTip("Every setting off: the reader gets the camera picture as it is")
         self.reset_btn.setProperty("variant", "ghost")
         self.reset_btn.clicked.connect(lambda: self.set_look(Look(), emit=True))
         layout.addWidget(self.reset_btn)
 
         layout.addSpacing(6)
-        layout.addWidget(_caption("CODES READ IN THE SCAN AREA"))
+        layout.addWidget(_caption("CODES READ"))
         self.count = QLabel("…")
         self.count.setFont(mono(20, 800))
         layout.addWidget(self.count)
