@@ -1,8 +1,9 @@
 """Zoom/pan maths of the live view (viewport.py) and the sharp cut the
-vision worker makes of the zoomed-in part (workers.detail_cut)."""
+live feed makes of the zoomed-in part (workers.detail_cut)."""
 import numpy as np
 import pytest
 
+from frame import BGR, Frame
 from imaging import fit_letterbox
 from ui.workers import DETAIL_MAX_DIM, detail_cut
 from viewport import VisibleArea, Viewport
@@ -101,16 +102,27 @@ def _full():
 def test_zoomed_in_far_the_cut_is_real_sensor_pixels():
     full = _full()
     area = VisibleArea((2000, 1000, 400, 240), (1000, 600))    # 2.5 screen px per sensor px
-    rgb, rect = detail_cut(full, area, preview_scale=1600 / 5120)
-    assert rect == (1900, 940, 601, 361)                       # + 25% slack round it, for small pans
-    assert rgb.shape == (361, 601, 3)                         # 1:1, not resampled
+    rgb, rect = detail_cut(Frame(full, BGR), area, 1280 / 5120)
+    # + 25% slack round it, for small pans; whole 2x2 cells of the camera's mosaic
+    assert rect == (1900, 940, 602, 362)
+    assert rgb.shape == (362, 602, 3)                         # 1:1, not resampled
     assert np.array_equal(rgb[0, 0], full[940, 1900, ::-1])   # RGB of the very same pixel
+
+
+def test_only_the_cut_is_converted_from_the_mosaic(monkeypatch):
+    frame = Frame(_full()[:, :, 1].copy(), "BayerRG8")
+    converted, real = [], Frame._to_bgr
+    monkeypatch.setattr(Frame, "_to_bgr", lambda self, data, best=False: converted.append(data.shape) or
+                        real(self, data, best))
+    rgb, rect = detail_cut(frame, VisibleArea((2000, 1000, 400, 240), (1000, 600)), 1280 / 5120)
+    assert rgb.shape == (rect[3], rect[2], 3)
+    assert converted == [(362, 602)]          # not the 5120 x 5120 frame
 
 
 def test_zoomed_in_a_little_the_cut_matches_the_screen_not_the_sensor():
     full = _full()
     area = VisibleArea((0, 0, 2560, 1536), (1000, 600))        # 0.39 screen px per sensor px
-    rgb, rect = detail_cut(full, area, preview_scale=1600 / 5120)
+    rgb, rect = detail_cut(Frame(full, BGR), area, 1280 / 5120)
     assert rect[:2] == (0, 0)
     assert max(rgb.shape[:2]) <= DETAIL_MAX_DIM
     assert rgb.shape[1] == pytest.approx(rect[2] * 1000 / 2560, abs=2)
@@ -118,4 +130,4 @@ def test_zoomed_in_a_little_the_cut_matches_the_screen_not_the_sensor():
 
 def test_no_cut_when_the_preview_is_already_sharp_enough():
     area = VisibleArea((0, 0, 4000, 2400), (1000, 600))         # 0.25 screen px per sensor px
-    assert detail_cut(_full(), area, preview_scale=1600 / 5120) == (None, None)
+    assert detail_cut(Frame(_full(), BGR), area, 1280 / 5120) == (None, None)

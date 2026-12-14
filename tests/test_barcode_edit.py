@@ -23,7 +23,7 @@ from profiles import Profile, ProfileStore
 from roi import Roi
 from synthetic_boards import cut_scene, render_code
 from ui.theme import C, STYLESHEET
-from ui.workers import VisionWorker
+from ui.workers import VisionWorker, live_picture
 from viewport import VisibleArea
 
 SIX = [str(12349530 + i) for i in range(6)]
@@ -156,7 +156,7 @@ def test_the_reader_uses_the_products_settings_but_finds_the_outlines_on_the_cam
     assert sorted(x.sn for x in b.scan.boards) == sorted(SIX[:3])
 
 
-# ---------- the vision worker in Barcode edit ----------
+# ---------- Barcode edit: the live picture and the vision worker ----------
 
 class OneFrame:
     def __init__(self, image):
@@ -166,17 +166,38 @@ class OneFrame:
         return self.frame
 
 
-def test_tuning_shows_the_picture_as_the_reader_sees_it_and_counts_both_ways():
+def test_the_live_picture_shows_what_the_reader_sees_in_barcode_edit():
+    image, _ = cut_scene(SIX, size=(2400, 1500), angles=[0] * 6)
+    frame = Frame(speckled(image, 0.02), "BGR8")
+    camera = live_picture(frame).rgb
+    gray = cv2.cvtColor(camera, cv2.COLOR_RGB2GRAY)
+    plain = live_picture(frame, look=Look()).rgb          # Barcode edit, nothing changed: the reader's gray picture
+    assert plain.shape == camera.shape and np.array_equal(plain[..., 0], gray)
+    assert np.array_equal(plain[..., 0], plain[..., 2])
+    inverted = live_picture(frame, look=Look(invert=True, denoise=1)).rgb
+    assert inverted.shape == camera.shape
+    assert abs(float(inverted.mean()) - (255 - float(camera.mean()))) < 6       # inverted
+    assert np.array_equal(live_picture(frame).rgb, camera)                      # and back to the camera's
+
+
+def test_the_live_picture_zoomed_in_shows_the_sharp_cut_through_the_settings_too():
+    image, _ = cut_scene(SIX[:3], size=(2400, 1500), angles=[0] * 3)
+    frame = Frame(image, "BGR8")
+    view = VisibleArea((200, 200, 400, 300), (1000, 750))
+    plain = live_picture(frame, view)
+    tuned = live_picture(frame, view, Look(invert=True))
+    assert tuned.detail_rect == plain.detail_rect and tuned.detail is not None
+    assert np.allclose(tuned.detail[..., 0].astype(int), 255 - cv2.cvtColor(plain.detail, cv2.COLOR_RGB2GRAY), atol=2)
+
+
+def test_tuning_counts_the_codes_read_with_the_settings_and_without():
     image, _ = cut_scene(SIX, size=(2400, 1500), angles=[0] * 6)
     image = speckled(image, 0.02)
     worker = VisionWorker(OneFrame(image), Profile(name="cut", panel_enabled=False))
-    camera_preview = worker._process(worker._camera.frame, False).preview
 
     worker.set_tuning(Look(invert=True, denoise=1))
     shown = worker._process(worker._camera.frame, False)
     assert shown.tuned is not None and not shown.scanned and shown.scan is None
-    assert shown.preview.shape == camera_preview.shape
-    assert abs(float(shown.preview.mean()) - (255 - float(camera_preview.mean()))) < 6      # inverted
     with_look, without = shown.tuned
     assert with_look == [] and len(without) < 12       # invert hides ordinary 1D barcodes
 
@@ -190,18 +211,7 @@ def test_tuning_shows_the_picture_as_the_reader_sees_it_and_counts_both_ways():
 
     worker.set_tuning(None)
     back = worker._process(worker._camera.frame, False)
-    assert back.tuned is None and back.scanned and np.array_equal(back.preview, camera_preview)
-
-
-def test_tuning_zoomed_in_shows_the_sharp_cut_through_the_settings_too():
-    image, _ = cut_scene(SIX[:3], size=(2400, 1500), angles=[0] * 3)
-    worker = VisionWorker(OneFrame(image), Profile(name="cut", panel_enabled=False))
-    worker.set_view(VisibleArea((200, 200, 400, 300), (1000, 750)))
-    plain = worker._process(worker._camera.frame, False)
-    worker.set_tuning(Look(invert=True))
-    tuned = worker._process(worker._camera.frame, False)
-    assert tuned.detail_rect == plain.detail_rect and tuned.detail is not None
-    assert np.allclose(tuned.detail[..., 0].astype(int), 255 - cv2.cvtColor(plain.detail, cv2.COLOR_RGB2GRAY), atol=2)
+    assert back.tuned is None and back.scanned
 
 
 # ---------- the panel ----------

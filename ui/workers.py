@@ -1,19 +1,25 @@
 """Background work, so a 26 MP frame never stalls the window.
 
-VisionWorker  newest frame -> downscaled preview + one board_reader scan
-              (codes, outlines, boards turned upright) + quality of each
-              board -> one PanelScan. Skips frames when it cannot keep up
-              (always works on the latest one, never a backlog). While the
-              live view is zoomed in it also cuts the visible part from the
-              full frame, so zooming shows real detail. In Barcode edit
-              (set_tuning) it shows the picture the way the barcode reader
-              sees it and counts the codes read with and without the
-              settings, instead of scanning boards.
+LiveFeed      newest frame -> the live view's picture, as fast as the camera
+              delivers (never waiting for a scan). While the live view is
+              zoomed in it also cuts the visible part from the full frame, so
+              zooming shows real detail; in Barcode edit (set_look) it shows the
+              picture the way the barcode reader sees it.
+VisionWorker  newest frame -> one board_reader scan (codes, outlines, boards
+              turned upright) + quality of each board -> one PanelScan. Skips
+              frames when it cannot keep up (always works on the latest one,
+              never a backlog). In Barcode edit (set_tuning) it counts the codes
+              read with and without the settings instead of scanning boards.
+              A scan of many boards can take a good part of a second: the live
+              view does not wait for it, and the outlines catch up with a board
+              that moves at the scan rate.
 SceneSaveTask converts the full frame, crops every board, writes the files,
               then adds the capture's rows to the day's report.
 """
 import copy
+import threading
 import time
+from collections import deque
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -29,10 +35,13 @@ import roi as roi_mod
 from barcode_scanner import scan_frame
 from board_reader import BoardReader, tilt_degrees
 from capture_session import save_scene_capture
-from frame import shrink
 from profiles import Profile
 
-PREVIEW_MAX_DIM = 1600
+PREVIEW_MAX_DIM = 1600            # the picture boards are found on (not the one shown)
+LIVE_MAX_DIM = 1280               # the live view's picture, longest edge; zooming in uses the sharp cut
+LIVE_MAX_FPS = 25                 # the live view never asks for more pictures than this
+LIVE_RESEND_S = 1.0               # a picture the window never took is replaced after this
+CAMERA_FPS_WINDOW_S = 2.0         # the camera's frame rate is measured over this long
 DETAIL_MAX_DIM = 2560             # the sharp cut shown while zoomed in, longest edge
 DETAIL_SLACK = 0.25               # cut this much extra round the visible part, for small pans
 UNREADABLE_PROBE_INTERVAL = 0.4   # the "barcode present but unreadable?" probe is slower
@@ -43,7 +52,6 @@ BASELINE_EVERY_S = 1.0            # Barcode edit: the codes read without the set
 @dataclass
 class VisionResult:
     frame_id: int
-    preview: np.ndarray            # (h, w, 3) RGB
     frame_size: tuple              # full-resolution (width, height)
     scan: object = None            # board_layout.PanelScan, or None while scanning is off
     unreadable_rect: tuple | None = None
@@ -51,36 +59,135 @@ class VisionResult:
     scanned: bool = False          # False while scanning is switched off
     generation: int = 0            # which scan settings produced this (see VisionWorker)
     seconds: float = 0.0           # how long this scan took
-    detail: np.ndarray | None = None      # (h, w, 3) RGB cut of the zoomed-in part, sharper than the preview
-    detail_rect: tuple | None = None      # the frame pixels `detail` covers
     tuned: tuple | None = None     # Barcode edit: (codes read with the settings, codes read without)
 
 
-def detail_cut(full_bgr, area, preview_scale):
+@dataclass
+class LivePicture:
+    frame_id: int
+    rgb: np.ndarray                # (h, w, 3) RGB picture of the whole frame
+    frame_size: tuple              # full-resolution (width, height)
+    detail: np.ndarray | None = None      # (h, w, 3) RGB cut of the zoomed-in part, sharper than `rgb`
+    detail_rect: tuple | None = None      # the frame pixels `detail` covers
+    camera_fps: float | None = None       # frames a second the camera delivers (None = not known yet)
+
+
+def detail_cut(frame, area, picture_scale):
     """The part of the frame the zoomed-in view shows, at the resolution the
-    screen can use (never more than the sensor has). None when the preview is
-    already as sharp as the screen needs.
+    screen can use (never more than the sensor has). Only that part is
+    converted from the camera's mosaic. None when the picture is already as
+    sharp as the screen needs.
 
     Returns (rgb, (left, top, width, height)) or (None, None)."""
-    frame_h, frame_w = full_bgr.shape[:2]
     left, top, width, height = area.rect
     if width <= 0 or height <= 0:
         return None, None
     needed = max(area.screen[0] / width, area.screen[1] / height)   # screen px per frame px
-    if preview_scale >= needed * 0.95:
+    if picture_scale >= needed * 0.95:
         return None, None
     x0 = max(0, int(left - DETAIL_SLACK * width))
     y0 = max(0, int(top - DETAIL_SLACK * height))
-    x1 = min(frame_w, int(left + width + DETAIL_SLACK * width + 1))
-    y1 = min(frame_h, int(top + height + DETAIL_SLACK * height + 1))
+    x1 = min(frame.width, int(left + width + DETAIL_SLACK * width + 1))
+    y1 = min(frame.height, int(top + height + DETAIL_SLACK * height + 1))
     if x1 <= x0 or y1 <= y0:
         return None, None
-    cut = full_bgr[y0:y1, x0:x1]
+    cut, rect = frame.crop_bgr((x0, y0, x1 - x0, y1 - y0))
+    if cut is None:
+        return None, None
     scale = min(1.0, needed, DETAIL_MAX_DIM / max(cut.shape[:2]))
     if scale < 1.0:
         size = (max(1, int(round(cut.shape[1] * scale))), max(1, int(round(cut.shape[0] * scale))))
         cut = cv2.resize(cut, size, interpolation=cv2.INTER_AREA)
-    return np.ascontiguousarray(cv2.cvtColor(cut, cv2.COLOR_BGR2RGB)), (x0, y0, x1 - x0, y1 - y0)
+    return np.ascontiguousarray(cv2.cvtColor(cut, cv2.COLOR_BGR2RGB)), rect
+
+
+def _as_reader_sees(rgb, look, scale):
+    """`rgb` in gray through `look`, as the barcode reader gets it."""
+    gray = barcode_image.apply(cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY), look, scale)
+    return np.ascontiguousarray(cv2.cvtColor(gray, cv2.COLOR_GRAY2RGB))
+
+
+def live_picture(frame, view=None, look=None):
+    """The live view's picture of `frame`: the whole frame, plus the sharp cut
+    of `view` (viewport.VisibleArea, None = not zoomed in). With `look`
+    (barcode_image.Look, Barcode edit) both show what the barcode reader
+    sees: gray, through the product's settings."""
+    rgb, scale = frame.fast_preview(LIVE_MAX_DIM)
+    detail, detail_rect = detail_cut(frame, view, scale) if view is not None else (None, None)
+    if look is not None:
+        rgb = _as_reader_sees(rgb, look, scale)
+        if detail is not None:
+            detail = _as_reader_sees(detail, look, detail.shape[1] / detail_rect[2])
+    return LivePicture(frame.frame_id, rgb, (frame.width, frame.height), detail, detail_rect)
+
+
+class LiveFeed(QThread):
+    """Makes the live view's pictures, apart from the scan, so the picture
+    moves as fast as the camera delivers. At most one picture waits for the
+    window at a time (the window calls shown() when it has it), so a busy
+    window never builds up a backlog."""
+    pictureReady = Signal(object)    # LivePicture
+
+    def __init__(self, camera, parent=None):
+        super().__init__(parent)
+        self._camera = camera
+        self._view = None      # viewport.VisibleArea while the live view is zoomed in
+        self._look = None      # barcode_image.Look in Barcode edit
+        self._waiting = threading.Event()   # a picture was sent and the window has not taken it yet
+        self._sent_at = 0.0
+        self._ids = deque()    # (when, frame id) of the frames seen, for the camera's frame rate
+        self._errors = app_log.Throttle(app_log.get("live"))
+
+    # Called from the UI thread; swapping a reference is atomic enough here.
+    def set_view(self, area):
+        self._view = area
+
+    def set_look(self, look):
+        """Barcode edit: show the picture through `look`; None = the camera's picture."""
+        self._look = look
+
+    def shown(self):
+        """The window has the last picture: the next one may come."""
+        self._waiting.clear()
+
+    def camera_fps(self, now, frame_id):
+        """Frames a second the camera delivered over the last couple of seconds
+        (from its frame numbers, so frames the window never showed count too)."""
+        ids = self._ids
+        if ids and frame_id < ids[-1][1]:    # the camera was reconnected and counts from 1 again
+            ids.clear()
+        ids.append((now, frame_id))
+        while len(ids) > 2 and now - ids[1][0] >= CAMERA_FPS_WINDOW_S:
+            ids.popleft()
+        span = ids[-1][0] - ids[0][0]
+        if span < CAMERA_FPS_WINDOW_S / 2:
+            return None
+        return (ids[-1][1] - ids[0][1]) / span
+
+    def run(self):
+        last_id = None
+        while not self.isInterruptionRequested():
+            now = time.monotonic()
+            frame = self._camera.latest()
+            busy = self._waiting.is_set() and now - self._sent_at < LIVE_RESEND_S
+            if frame is None or frame.frame_id == last_id or busy:
+                self.msleep(5)
+                continue
+            last_id = frame.frame_id
+            try:
+                picture = live_picture(frame, self._view, self._look)
+            except Exception as exc:  # a convert hiccup must not kill the live view
+                self._errors.exception(type(exc).__name__, "Live picture failed; carrying on with the next frame",
+                                       now)
+                self.msleep(200)
+                continue
+            picture.camera_fps = self.camera_fps(now, frame.frame_id)
+            self._sent_at = time.monotonic()
+            self._waiting.set()
+            self.pictureReady.emit(picture)
+            spare = 1.0 / LIVE_MAX_FPS - (time.monotonic() - now)
+            if spare > 0:
+                self.msleep(int(spare * 1000))
 
 
 class VisionWorker(QThread):
@@ -92,7 +199,6 @@ class VisionWorker(QThread):
         self._profile = copy.deepcopy(profile or Profile())
         self._scanning = True
         self._show_all = False   # read every barcode type (the *Show every barcode* setup aid)
-        self._view = None     # viewport.VisibleArea while the live view is zoomed in
         self.generation = 0   # bumped whenever the scan settings change
         self._errors = app_log.Throttle(app_log.get("vision"))
         self._notes = app_log.Throttle(app_log.get("vision"))
@@ -113,9 +219,9 @@ class VisionWorker(QThread):
         self.generation += 1
 
     def set_tuning(self, look, area=None):
-        """Barcode edit: show the picture through `look` (barcode_image.Look)
-        and count the codes read in `area` (roi.Roi, None = the whole frame)
-        with and without it, instead of scanning boards. look=None ends it."""
+        """Barcode edit: count the codes read in `area` (roi.Roi, None = the
+        whole frame) with `look` (barcode_image.Look) and without it, instead
+        of scanning boards. look=None ends it."""
         self._tuning = None if look is None else (look, area)
         self.generation += 1
 
@@ -123,11 +229,6 @@ class VisionWorker(QThread):
         """Read every barcode type, not only the product's (for writing
         profile rules). Not a scan setting: results already queued stay valid."""
         self._show_all = show_all
-
-    def set_view(self, area):
-        """What the zoomed-in live view shows (None = whole frame). Not a scan
-        setting: results already queued stay valid."""
-        self._view = area
 
     def run(self):
         last_id = None
@@ -163,20 +264,12 @@ class VisionWorker(QThread):
         tuning = self._tuning
         if tuning is not None:
             return self._tune(frame, *tuning)
-        view = self._view
-        detail = detail_rect = None
-        if view is None:
-            bgr, scale = frame.preview(PREVIEW_MAX_DIM)
-        else:   # one colour conversion of the whole frame serves the preview and the zoomed cut
-            full = frame.bgr()
-            bgr, scale = shrink(full, PREVIEW_MAX_DIM)
-            detail, detail_rect = detail_cut(full, view, scale)
-        preview = np.ascontiguousarray(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
         size = (frame.width, frame.height)
         scanned, profile = self._scanning, self._profile
         if not scanned:
-            return VisionResult(frame.frame_id, preview, size, detail=detail, detail_rect=detail_rect)
+            return VisionResult(frame.frame_id, size)
 
+        bgr, scale = frame.preview(PREVIEW_MAX_DIM)
         area = roi_mod.Roi.from_list(profile.scan_area)
         pixels = roi_mod.to_pixels(area, frame.width, frame.height) if area else None
         read = self._reader.read(frame, bgr, scale, profile, pixels, probe, show_all=self._show_all)
@@ -190,28 +283,11 @@ class VisionWorker(QThread):
         scan = read.scan
         for board in scan.boards:   # sharpness of each SN label at full resolution, exposure on the preview
             board.quality = quality.measure(frame, bgr, scale, board)
-        return VisionResult(frame.frame_id, preview, size, scan, read.unreadable_rect,
-                            bool(read.detections) or bool(read.outlines), True,
-                            detail=detail, detail_rect=detail_rect)
-
+        return VisionResult(frame.frame_id, size, scan, read.unreadable_rect,
+                            bool(read.detections) or bool(read.outlines), True)
 
     def _tune(self, frame, look, area):
-        """One Barcode edit frame: the picture as the reader sees it, and what it reads."""
-        view = self._view
-        detail = detail_rect = None
-        if view is None:
-            bgr, scale = frame.preview(PREVIEW_MAX_DIM)
-        else:
-            full = frame.bgr()
-            bgr, scale = shrink(full, PREVIEW_MAX_DIM)
-            detail, detail_rect = detail_cut(full, view, scale)
-        shown = barcode_image.apply(barcode_image.to_gray(bgr), look, scale)
-        preview = np.ascontiguousarray(cv2.cvtColor(shown, cv2.COLOR_GRAY2RGB))
-        if detail is not None:
-            gray = cv2.cvtColor(detail, cv2.COLOR_RGB2GRAY)
-            gray = barcode_image.apply(gray, look, detail.shape[1] / detail_rect[2])
-            detail = np.ascontiguousarray(cv2.cvtColor(gray, cv2.COLOR_GRAY2RGB))
-
+        """One Barcode edit frame: the codes read in the area with the settings and without."""
         pixels = roi_mod.to_pixels(area, frame.width, frame.height) if area else None
         # the product's barcode types, as a scan reads them (every type is much slower on 26 MP)
         formats = None if self._show_all else self._reader.formats(self._profile)
@@ -221,8 +297,7 @@ class VisionWorker(QThread):
             self._baseline = (pixels, now, codes)
         elif self._baseline is None or self._baseline[0] != pixels or now - self._baseline[1] >= BASELINE_EVERY_S:
             self._baseline = (pixels, now, scan_frame(frame, pixels, check_unreadable=False, formats=formats).detections)
-        return VisionResult(frame.frame_id, preview, (frame.width, frame.height), detail=detail,
-                            detail_rect=detail_rect, tuned=(codes, self._baseline[2]))
+        return VisionResult(frame.frame_id, (frame.width, frame.height), tuned=(codes, self._baseline[2]))
 
 
 class SaveSignals(QObject):

@@ -580,6 +580,23 @@ good as it gets): open **Barcode edit** (F3), try *Noise reduction*, *Sharpen*, 
 lighting* or *Contrast*, and keep what turns the count green. Light codes on a dark
 surface: *Invert* (1D barcodes need it; QR and DataMatrix do not).
 
+**The live view is slow or lags**: read the chip at the top right of the live view,
+e.g. `LIVE · 10 fps · 2.3 scans/s`.
+- *fps* is how many pictures a second the live view shows. The picture has its own
+  thread, so it follows the camera (its frame rate cap) and never waits for the barcode
+  reading.
+- *scans/s* is how often the boards' barcodes are read. Many boards, boards lying at an
+  angle and a slower PC make each scan take longer. The outlines and SN labels then
+  follow a moving board a little behind the picture, and line up again as soon as it
+  lies still. Capturing waits for the scans as before.
+- **`camera only 3 fps`** in amber (also written to the log): the camera itself
+  delivers few frames, so a faster PC will not help. Plug it into a blue USB 3 port
+  straight on the PC (no hub or extension), and check that the exposure time is not
+  long.
+
+(Up to 1.7.1 the live view showed a picture only after each scan, so it moved at the
+scan rate.)
+
 **A board is never found (cut boards)**: make sure it lies on the plain background
 inside the picture; lower *Background difference* in the profile. **Shadows or dirt
 become boards**: raise it.
@@ -662,7 +679,7 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
-The suite (550 tests) needs no hardware and no display, and runs on Windows on every
+The suite (564 tests) needs no hardware and no display, and runs on Windows on every
 push (GitHub Actions, before the .exe is built). Board finding, numbering, rules,
 tracking, the capture logic and saving run on synthetic boards drawn by
 `synthetic_boards.py`; the window is driven end to end with a stage camera. The Hikrobot

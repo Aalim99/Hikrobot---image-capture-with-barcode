@@ -7,6 +7,7 @@ while it waits, which starves the vision thread and makes everything crawl.
 """
 import csv
 import logging
+import re
 import time
 
 import cv2
@@ -33,7 +34,8 @@ from roi import Roi
 from synthetic_boards import PCB, cut_scene, panel_scene
 from ui.main_window import MainWindow
 from ui.video_view import board_colour
-from ui.theme import STYLESHEET
+from ui.workers import LIVE_MAX_DIM
+from ui.theme import C, STYLESHEET
 
 SIX = [str(12349500 + i) for i in range(6)]
 QUESTION = {"answer": QMessageBox.Yes}     # what the operator answers to a Yes/No question
@@ -409,22 +411,67 @@ def test_zoom_buttons_and_a_sharp_cut_of_what_is_zoomed(cut_rig):
         win.zoom_in_btn.click()
     assert win.view.zoom == pytest.approx(1.25 ** 6)
     assert win.zoom_label.text() == f"{1.25 ** 6 * 100:.0f}%" and win.zoom_fit_btn.isEnabled()
-    assert win.worker._view is not None
+    assert win.feed._view is not None
 
-    # the worker now sends a full-resolution cut of the visible part with every frame
+    # the live feed now sends a full-resolution cut of the visible part with every picture
     assert wait_until(lambda: win.view._detail is not None)
     _image, rgb, (left, top, width, height) = win.view._detail
-    area = win.worker._view
+    area = win.feed._view
     assert left <= area.rect[0] and top <= area.rect[1]
     assert left + width >= area.rect[0] + area.rect[2] - 1 and top + height >= area.rect[1] + area.rect[3] - 1
-    # sharper than the 1600 px preview: closer to one sensor pixel per screen pixel
-    assert rgb.shape[1] / width > 1600 / SIZE[0]
+    # sharper than the live picture: closer to one sensor pixel per screen pixel
+    assert rgb.shape[1] / width > LIVE_MAX_DIM / SIZE[0]
 
     win.zoom_out_btn.click()
     assert win.view.zoom == pytest.approx(1.25 ** 5)
     win.zoom_fit_btn.click()
-    assert win.view.zoom == 1.0 and win.worker._view is None and win.view._detail is None
-    assert wait_until(lambda: win._result_times and win.view._detail is None)
+    assert win.view.zoom == 1.0 and win.feed._view is None and win.view._detail is None
+    assert wait_until(lambda: win._picture_times and win.view._detail is None)
+
+
+# ---------- the live view's speed ----------
+
+def test_the_live_view_moves_at_the_cameras_rate_while_a_slow_scan_runs(cut_rig, monkeypatch):
+    # many boards on a slow PC: one scan takes most of a second
+    real = board_reader.BoardReader.read
+    monkeypatch.setattr(board_reader.BoardReader, "read", lambda *a, **k: time.sleep(0.8) or real(*a, **k))
+    image, _ = cut_scene(SIX, size=SIZE, angles=[0] * 6)
+    cut_rig.show(image)
+    win = cut_rig.win
+    shown, scans = [], []
+    real_show = win.view.show_frame
+    monkeypatch.setattr(win.view, "show_frame", lambda rgb, w, h: shown.append(time.monotonic()) or real_show(rgb, w, h))
+    win.worker.resultReady.connect(lambda result: scans.append(result.frame_id))
+    pump(1600)
+    assert len(scans) <= 3
+    assert len(shown) >= 10            # the stage camera delivers 10 frames a second: ~16 shown
+    # the outlines still come from the (slow) scans, and show up
+    assert wait_until(lambda: len(win.view._scene.boards) == 6 and win.view._detections)
+
+
+def test_the_live_chip_tells_the_picture_rate_from_the_scan_rate(cut_rig):
+    win = cut_rig.win
+    pattern = r"LIVE  ·  (\d+) fps  ·  ([\d.]+) scans/s"
+    assert wait_until(lambda: re.fullmatch(pattern, win.live_chip.text()))
+    fps = int(re.fullmatch(pattern, win.live_chip.text()).group(1))
+    assert 5 <= fps <= 15                                  # the stage camera's 10 frames a second
+    assert C["ok"] in win.live_chip.styleSheet()
+
+
+def test_a_camera_that_delivers_few_frames_is_named_as_the_cause(cut_rig, monkeypatch, caplog):
+    monkeypatch.setattr(main_window_module, "SLOW_CAMERA_SECONDS", 0.5)
+    win, camera = cut_rig.win, cut_rig.camera
+    slow = lambda: Frame(camera.image, BGR, frame_id=int(time.time() * 2), timestamp=time.time())   # 2 frames/s
+    monkeypatch.setattr(camera, "latest", slow)
+    with caplog.at_level(logging.WARNING, logger="barcode.window"):
+        assert wait_until(lambda: "camera only 2 fps" in win.live_chip.text(), timeout=8)
+        assert C["warn"] in win.live_chip.styleSheet()
+        pump(600)
+    said = [r.getMessage() for r in caplog.records if "delivers only" in r.getMessage()]
+    assert len(said) == 1 and "USB 3" in said[0]           # logged once, with what to check
+    monkeypatch.undo()                                     # back to 10 frames a second
+    assert wait_until(lambda: "camera only" not in win.live_chip.text() and " fps" in win.live_chip.text(),
+                      timeout=8)
 
 
 def test_an_unread_board_can_be_clicked_while_zoomed_in(cut_rig):

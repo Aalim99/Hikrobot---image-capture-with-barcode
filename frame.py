@@ -4,9 +4,11 @@ The camera delivers a raw 8-bit Bayer mosaic (about 26 MB at full resolution
 on the 26 MP MV-CH250-90VC). Converting all of that to BGR costs ~79 MB and
 tens of milliseconds, so the app never does it unless it has to:
 
-  crop_bgr()  debayers only the scan-area crop used for barcode decoding
-  preview()   debayers + shrinks for the on-screen view
-  bgr()       full-resolution conversion, only when a capture is saved
+  crop_bgr()      debayers only the scan-area crop used for barcode decoding
+                  (and the zoomed-in part of the live view)
+  preview()       debayers + shrinks, for finding boards and measuring quality
+  fast_preview()  the live view's picture, straight from the mosaic's colours
+  bgr()           full-resolution conversion, only when a capture is saved
 
 Frames from the demo camera are already BGR and skip the Bayer step.
 """
@@ -31,6 +33,15 @@ BAYER_TO_BGR_EA = {
     "BayerGR8": cv2.COLOR_BayerGB2BGR_EA,
     "BayerGB8": cv2.COLOR_BayerGR2BGR_EA,
     "BayerBG8": cv2.COLOR_BayerRG2BGR_EA,
+}
+# Where red, green and blue sit in each 2x2 cell of the mosaic, as (row, column),
+# for fast_preview(): GenICam names the top row of the cell, e.g. BayerBG8 is
+# B G / G R. One of the two greens is enough for a picture on screen.
+BAYER_PLANES = {
+    "BayerRG8": ((0, 0), (0, 1), (1, 1)),
+    "BayerBG8": ((1, 1), (0, 1), (0, 0)),
+    "BayerGR8": ((0, 1), (0, 0), (1, 0)),
+    "BayerGB8": ((1, 0), (0, 0), (0, 1)),
 }
 MONO = "Mono8"
 BGR = "BGR8"
@@ -98,6 +109,29 @@ class Frame:
         Returns (image, scale) where scale = preview_size / frame_size.
         """
         return shrink(self._to_bgr(self.data), max_dim)
+
+    def fast_preview(self, max_dim=1280):
+        """RGB picture for the screen, shrunk so its longest edge is <= max_dim,
+        about three times faster than preview() on a 26 MP Bayer frame: each
+        colour is taken straight from its own pixels of the mosaic and shrunk,
+        without debayering the whole frame first. For looking at, not for
+        reading barcodes (that stays on preview() and crop_bgr()).
+
+        Returns (rgb, scale) where scale = picture size / frame size.
+        """
+        if self.pixel_format not in BAYER_PLANES:
+            bgr, scale = shrink(self._to_bgr(self.data), max_dim)
+            return np.ascontiguousarray(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)), scale
+        height, width = self.data.shape[:2]
+        scale = min(1.0, max_dim / max(width, height))
+        size = (max(1, int(round(width * scale))), max(1, int(round(height * scale))))
+        mosaic = self.data[:height & ~1, :width & ~1]      # whole 2x2 cells only
+        planes = []
+        for row, col in BAYER_PLANES[self.pixel_format]:  # R, G, B
+            plane = mosaic[row::2, col::2]
+            interpolation = cv2.INTER_AREA if size[0] <= plane.shape[1] else cv2.INTER_LINEAR
+            planes.append(cv2.resize(plane, size, interpolation=interpolation))
+        return cv2.merge(planes), scale
 
 
 def shrink(bgr, max_dim):

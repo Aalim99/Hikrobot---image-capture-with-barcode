@@ -49,7 +49,7 @@ from ui.settings_dialog import SettingsDialog
 from ui.sn_list_dialog import MissingDialog
 from ui.theme import C, mono, pill_style, sans
 from ui.video_view import VideoView, board_colour
-from ui.workers import SaveSignals, SceneSaveTask, VisionWorker
+from ui.workers import LiveFeed, SaveSignals, SceneSaveTask, VisionWorker
 from version import APP_NAME, __version__
 
 LOG = app_log.get("window")
@@ -58,6 +58,8 @@ TICK_MS = 30
 HISTORY_LIMIT = 10
 REPORT_RETRY_MS = 20000   # rows waiting for a report that is open in Excel are retried this often
 STALE_FRAME_SECONDS = 3.0
+SLOW_CAMERA_FPS = 5.0          # a camera delivering fewer frames than this (below its cap) is reported
+SLOW_CAMERA_SECONDS = 5.0      # ... once it has been that slow for this long
 SIDEBAR_WIDTH = 330
 CODES_IN_VIEW_SECONDS = 10.0   # Profiles lists the codes read this recently (other types are read every few s)
 ALERT_BEEP_MS = 2500
@@ -147,6 +149,14 @@ def _button(text, variant=None, callback=None):
     return button
 
 
+def _rate(times):
+    """Events a second from the times of the last few (None = too few to say)."""
+    if len(times) < 3:
+        return None
+    span = times[-1] - times[0]
+    return (len(times) - 1) / span if span > 0 else None
+
+
 def _beep():
     try:
         import winsound
@@ -186,7 +196,11 @@ class MainWindow(QMainWindow):
         self._editing = False
         self._dialog_open = False
         self._have_frame = False
-        self._result_times = deque(maxlen=12)
+        self._result_times = deque(maxlen=12)    # scans that came back, for scans/s
+        self._picture_times = deque(maxlen=12)   # pictures shown in the live view, for fps
+        self._camera_fps = None
+        self._slow_camera_since = None
+        self._slow_camera_logged = False
         self._shown_status = None
         self._shown_warnings = ()
         self._shown_alert = None
@@ -213,9 +227,13 @@ class MainWindow(QMainWindow):
         self.worker = VisionWorker(camera, self.profile, self)
         self.worker.set_show_all(bool(settings["show_all_barcodes"]))
         self.worker.resultReady.connect(self._on_result)
-        self.view.viewChanged.connect(lambda area: self.worker.set_view(area))
+        # the picture comes from its own thread, so the live view never waits for a scan
+        self.feed = LiveFeed(camera, self)
+        self.feed.pictureReady.connect(self._on_live)
+        self.view.viewChanged.connect(lambda area: self.feed.set_view(area))
         self._on_zoom(self.view.zoom)
         self.worker.start()
+        self.feed.start()
 
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._tick)
@@ -365,6 +383,10 @@ class MainWindow(QMainWindow):
         bar.addWidget(decoder)
         bar.addSpacing(12)
         self.live_chip = QLabel("STARTING")
+        self.live_chip.setToolTip("fps: pictures a second in the live view (as many as the camera delivers).\n"
+                                  "scans/s: how often the boards' barcodes are read; many boards take longer.\n"
+                                  "'camera only N fps' (amber): the camera itself is slow - use a blue USB 3 "
+                                  "port without a hub, and check the exposure time.")
         bar.addWidget(self.live_chip)
         layout.addLayout(bar)
 
@@ -796,12 +818,18 @@ class MainWindow(QMainWindow):
         elif not self._have_frame:
             text, colour = "STARTING", "warn"
         else:
-            fps = ""
-            if len(self._result_times) >= 3:
-                span = self._result_times[-1] - self._result_times[0]
-                if span > 0:
-                    fps = f"  ·  {(len(self._result_times) - 1) / span:.1f} scans/s"
-            text, colour = f"LIVE{fps}", "ok"
+            parts, colour = ["LIVE"], "ok"
+            if self._camera_slow(now):
+                parts.append(f"camera only {self._camera_fps:.0f} fps")
+                colour = "warn"
+            else:
+                fps = _rate(self._picture_times)
+                if fps is not None:
+                    parts.append(f"{fps:.0f} fps")
+            scans = _rate(self._result_times)
+            if scans is not None:
+                parts.append(f"{scans:.1f} scans/s")
+            text = "  ·  ".join(parts)
         self.live_chip.setText(text)
         self.live_chip.setStyleSheet(f"color: {C[colour]}; font-weight: 700; font-size: 9pt;")
         title = self.camera.title
@@ -836,15 +864,40 @@ class MainWindow(QMainWindow):
         self._render_boards()
         self.engine.observe(now, self._scene, raw_detected, unreadable)
 
+    def _on_live(self, picture):
+        """A new live view picture (ui.workers.LiveFeed), as often as the camera
+        delivers: board outlines and codes come from the scans (_on_result)."""
+        self.feed.shown()
+        self._have_frame = True
+        self._picture_times.append(time.monotonic())
+        self._camera_fps = picture.camera_fps
+        self.view.show_frame(picture.rgb, *picture.frame_size)
+        self.view.show_detail(picture.detail, picture.detail_rect)
+
+    def _camera_slow(self, now):
+        """The camera itself delivers few frames (USB 2 port, a hub, a long
+        exposure) - not the scan: logged once each time it happens."""
+        fps, cap = self._camera_fps, float(self.settings.get("acquisition_fps", 10.0))
+        if fps is None or fps >= min(SLOW_CAMERA_FPS, cap * 0.8):
+            self._slow_camera_since = None
+            self._slow_camera_logged = False
+            return False
+        if self._slow_camera_since is None:
+            self._slow_camera_since = now
+        if now - self._slow_camera_since < SLOW_CAMERA_SECONDS:
+            return False
+        if not self._slow_camera_logged:
+            self._slow_camera_logged = True
+            LOG.warning("The camera delivers only %.1f frames a second (cap %.0f): use a blue USB 3 port "
+                        "without a hub or extension; a long exposure time also limits it", fps, cap)
+        return True
+
     def _on_result(self, result):
         now = time.monotonic()
         if (result.tuned is not None) != self._editing:
             return   # made for the other mode: Barcode edit began or ended since
-        self._have_frame = True
         self._result_times.append(now)
-        self.view.show_frame(result.preview, *result.frame_size)
-        self.view.show_detail(result.detail, result.detail_rect)
-        if result.tuned is not None:   # Barcode edit: the picture follows the sliders even while they move
+        if result.tuned is not None:   # Barcode edit: the codes read with the settings being tried
             if result.generation == self.worker.generation:
                 with_look, without = result.tuned
                 self.view.set_overlays(with_look, None)
@@ -892,7 +945,7 @@ class MainWindow(QMainWindow):
             self.view.show_offline("NO SIGNAL", self.camera.error or "camera not connected")
         elif not self._have_frame:
             self.view.show_offline("STARTING…", "waiting for the first frame")
-        elif self._result_times and now - self._result_times[-1] > STALE_FRAME_SECONDS:
+        elif self._picture_times and now - self._picture_times[-1] > STALE_FRAME_SECONDS:
             self._have_frame = False
 
         tick = self.engine.tick(now, self._blocked_reason())
@@ -1266,6 +1319,7 @@ class MainWindow(QMainWindow):
         self.edit_panel.show_counts(None, None)
         self.side_stack.setCurrentIndex(1)
         self.look_label.hide()
+        self.feed.set_look(self._edit_look)
         self.worker.set_tuning(self._edit_look, self.view.working_roi)
         self._refresh_buttons()
 
@@ -1273,6 +1327,7 @@ class MainWindow(QMainWindow):
         if self._editing:
             self._edit_look = look
             self.edit_panel.show_counts(None, None)
+            self.feed.set_look(look)
             self.worker.set_tuning(look, self.view.working_roi)
 
     def _edit_area_changed(self):
@@ -1286,6 +1341,7 @@ class MainWindow(QMainWindow):
             return
         box = self.view.end_edit(commit)
         self._editing = False
+        self.feed.set_look(None)
         self.worker.set_tuning(None)
         self.side_stack.setCurrentIndex(0)
         self.view.set_overlays([], None)
@@ -1429,8 +1485,10 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event):
         self.timer.stop()
         self.beep_timer.stop()
-        self.worker.requestInterruption()
-        self.worker.wait(3000)
+        for thread in (self.feed, self.worker):
+            thread.requestInterruption()
+        for thread in (self.feed, self.worker):
+            thread.wait(3000)
         self.pool.waitForDone(15000)   # let any image still being written finish
         self.report_timer.stop()
         if self.report.flush():

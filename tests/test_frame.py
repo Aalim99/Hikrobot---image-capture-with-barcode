@@ -121,3 +121,43 @@ def test_best_flag_changes_nothing_for_frames_that_are_not_bayer():
     assert Frame(bgr, "BGR8").bgr(best=True) is bgr
     mono = Frame(np.full((10, 12), 7, np.uint8), "Mono8")
     assert np.array_equal(mono.bgr(best=True), mono.bgr())
+
+
+# ---------- fast_preview: the live view's picture ----------
+
+def _patches():
+    """Big flat patches of red, green, blue and grey (BGR), plus a smooth ramp."""
+    img = np.zeros((240, 480, 3), np.uint8)
+    img[:120, :120], img[:120, 120:240], img[:120, 240:360], img[:120, 360:] = RED, GREEN, BLUE, (128, 128, 128)
+    img[120:] = np.linspace(0, 255, 480, dtype=np.uint8)[None, :, None]
+    return img
+
+
+@pytest.mark.parametrize("pixel_format", sorted(BAYER_BLOCKS))
+def test_fast_preview_shows_the_colours_the_full_conversion_shows(pixel_format):
+    source = _patches()
+    frame = bayer_frame(source, pixel_format)
+    rgb, scale = frame.fast_preview(240)
+    ref, ref_scale = frame.preview(240)
+    assert scale == ref_scale == 0.5 and rgb.shape == ref.shape == (120, 240, 3)
+    for cols, bgr in ((slice(10, 50), RED), (slice(70, 110), GREEN), (slice(130, 170), BLUE)):
+        got = rgb[10:50, cols].reshape(-1, 3).mean(axis=0)
+        assert np.abs(got - np.array(bgr[::-1])).max() < 12, f"{pixel_format}: {got} is not {bgr[::-1]} (RGB)"
+    assert float(np.abs(rgb.astype(int) - ref[..., ::-1].astype(int))[4:-4, 4:-4].mean()) < 4
+
+
+def test_fast_preview_of_frames_that_are_not_bayer():
+    bgr = _patches()
+    rgb, scale = Frame(bgr, "BGR8").fast_preview(240)
+    small, _ = Frame(bgr, "BGR8").preview(240)
+    assert scale == 0.5 and np.array_equal(rgb, small[..., ::-1])
+    gray = Frame(bgr[..., 1].copy(), "Mono8").fast_preview(240)[0]
+    assert gray.shape == (120, 240, 3) and np.array_equal(gray[..., 0], gray[..., 2])
+
+
+def test_fast_preview_of_an_odd_sized_mosaic_and_one_smaller_than_asked():
+    frame = Frame(np.full((101, 151), 90, np.uint8), "BayerGB8")
+    rgb, scale = frame.fast_preview(75)
+    assert rgb.shape == (round(101 * scale), round(151 * scale), 3) and rgb.flags["C_CONTIGUOUS"]
+    rgb, scale = frame.fast_preview(4000)             # never blown up past the sensor
+    assert scale == 1.0 and rgb.shape == (101, 151, 3) and int(rgb.mean()) == 90
