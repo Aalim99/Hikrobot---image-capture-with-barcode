@@ -3,4 +3,4 @@ the self-test report and the exe's zip name (EXE_NAME has no space, so it is
 easy to type in a command window)."""
 APP_NAME = "Project Sandwich"
 EXE_NAME = "ProjectSandwich"
-__version__ = "1.7.2"
+__version__ = "1.8.0"

@@ -60,6 +60,7 @@ REPORT_RETRY_MS = 20000   # rows waiting for a report that is open in Excel are 
 STALE_FRAME_SECONDS = 3.0
 SLOW_CAMERA_FPS = 5.0          # a camera delivering fewer frames than this (below its cap) is reported
 SLOW_CAMERA_SECONDS = 5.0      # ... once it has been that slow for this long
+SCANS_SHOWN_SECONDS = 2.0      # scans/s is shown while the last scan is at most this old
 SIDEBAR_WIDTH = 330
 CODES_IN_VIEW_SECONDS = 10.0   # Profiles lists the codes read this recently (other types are read every few s)
 ALERT_BEEP_MS = 2500
@@ -78,6 +79,9 @@ PILLS = {
     "attention": ("NEEDS ATTENTION", "err", "err"),
     "unreadable": ("BARCODE UNREADABLE", "warn", "dim"),
     "watching": ("WATCHING", "accent", "dim"),
+    "ready": ("READY", "accent", "dim"),                  # auto detect off: waiting for CAPTURE
+    "looking": ("READING BOARDS…", "accent", "text"),     # auto detect off: a CAPTURE under way
+    "nothing": ("NOTHING CAPTURED", "warn", "dim"),       # auto detect off: a CAPTURE found no board
 }
 
 
@@ -183,6 +187,9 @@ class MainWindow(QMainWindow):
 
         self.engine = CaptureEngine(settings["capture_delay_seconds"], settings["barcode_lost_reset_seconds"],
                                     settings["alert_delay_seconds"])
+        self.engine.set_auto(bool(settings.get("auto_detect", True)))
+        self._reading = True        # the vision worker reads the boards (it starts doing so)
+        self._shown_shot = None
         self.tracker = BoardTracker(settings["barcode_stable_reads"], settings["barcode_lost_reset_seconds"])
         self.session_count = 0      # captures
         self.session_boards = 0     # boards in those captures
@@ -232,6 +239,7 @@ class MainWindow(QMainWindow):
         self.feed.pictureReady.connect(self._on_live)
         self.view.viewChanged.connect(lambda area: self.feed.set_view(area))
         self._on_zoom(self.view.zoom)
+        self._set_reading(self.engine.wants_scans(time.monotonic()), time.monotonic())
         self.worker.start()
         self.feed.start()
 
@@ -687,8 +695,16 @@ class MainWindow(QMainWindow):
             pass
 
     def _refresh_buttons(self):
-        running, editing = self.engine.running, self._editing
-        if running:
+        running, editing = self._armed(), self._editing
+        self._shown_shot = self.engine.shot
+        if not self.engine.auto:     # auto detect off: one capture per press
+            if self.engine.shot:
+                self.start_btn.setText("■  CANCEL   (F2)")
+                _set_variant(self.start_btn, "stop")
+            else:
+                self.start_btn.setText("◉  CAPTURE   (F2)")
+                _set_variant(self.start_btn, "start")
+        elif running:
             self.start_btn.setText("■  STOP   (F2)")
             _set_variant(self.start_btn, "stop")
         else:
@@ -759,6 +775,12 @@ class MainWindow(QMainWindow):
                 detail += f"   ·   {before}"
         elif status.kind == "stopped":
             detail = "Press START (F2) to begin capturing"
+        elif status.kind == "ready":
+            detail = "Press CAPTURE (F2) to read the boards in view and capture them"
+        elif status.kind == "looking":
+            detail = "Reading the boards in view…"
+        elif status.kind == "nothing":
+            detail, detail_colour = status.detail, "warn"
         elif status.kind == "paused":
             detail = "Barcode edit: scan area and barcode image…" if self._editing else "A dialog is open"
         elif status.kind == "saving":
@@ -827,7 +849,7 @@ class MainWindow(QMainWindow):
                 if fps is not None:
                     parts.append(f"{fps:.0f} fps")
             scans = _rate(self._result_times)
-            if scans is not None:
+            if scans is not None and now - self._result_times[-1] <= SCANS_SHOWN_SECONDS:
                 parts.append(f"{scans:.1f} scans/s")
             text = "  ·  ".join(parts)
         self.live_chip.setText(text)
@@ -896,7 +918,8 @@ class MainWindow(QMainWindow):
         now = time.monotonic()
         if (result.tuned is not None) != self._editing:
             return   # made for the other mode: Barcode edit began or ended since
-        self._result_times.append(now)
+        if result.scanned or result.tuned is not None:
+            self._result_times.append(now)
         if result.tuned is not None:   # Barcode edit: the codes read with the settings being tried
             if result.generation == self.worker.generation:
                 with_look, without = result.tuned
@@ -954,8 +977,14 @@ class MainWindow(QMainWindow):
         self._update_live_chip(now)
         if tick.capture is not None:
             ignored = sorted({alerts.BY_KEY[p.kind].label for p in tick.capture.ignored})
-            self._request_capture(tick.capture, f"automatic (ignored: {', '.join(ignored)})" if ignored
-                                  else "automatic (every board read)")
+            how = "automatic" if self.engine.auto else "CAPTURE button"
+            self._request_capture(tick.capture, f"{how} (ignored: {', '.join(ignored)})" if ignored
+                                  else f"{how} (every board read)")
+        if tick.status.kind == "nothing" and self._shown_shot:
+            LOG.info("CAPTURE: %s", tick.status.detail)
+        self._set_reading(self.engine.wants_scans(now), now)
+        if self.engine.shot != self._shown_shot:
+            self._refresh_buttons()
 
     def _log_camera_state(self):
         connected = bool(self.camera.connected)
@@ -1164,8 +1193,12 @@ class MainWindow(QMainWindow):
             self, "Save failed", f"Could not save the images for {title}:\n\n{message}\n\n"
             f"Output folder: {self.settings['output_dir']}"))
 
+    def _armed(self):
+        """Captures may be made: Start pressed, or auto detect off (CAPTURE decides)."""
+        return self.engine.running or not self.engine.auto
+
     def _capture_anyway(self):
-        if not self.engine.running or self._editing:
+        if not self._armed() or self._editing:
             return
         scene = self.engine.force_capture(time.monotonic())
         if scene is not None:
@@ -1174,7 +1207,7 @@ class MainWindow(QMainWindow):
 
     def _manual_capture(self):
         """One board whose label cannot be read at all: the operator types the SN."""
-        if not self.engine.running or self._editing:
+        if not self._armed() or self._editing:
             return  # Enter in the field must not bypass Stop
         sn = self.manual_entry.text().strip()
         if not sn:
@@ -1288,11 +1321,41 @@ class MainWindow(QMainWindow):
     def _toggle_running(self):
         if self._editing:
             return
+        if not self.engine.auto:
+            self._capture_pressed()
+            return
         if self.engine.running:
             self.engine.stop()
         else:
             self.engine.start()
         self._refresh_buttons()
+
+    def _capture_pressed(self):
+        """Auto detect off: CAPTURE reads the boards in view now and captures
+        them once; pressed again while it is still reading, it cancels."""
+        now = time.monotonic()
+        if self.engine.shot:
+            self.engine.cancel_shot()
+            LOG.info("CAPTURE cancelled")
+        else:
+            self.engine.arm_shot(now)
+            LOG.info("CAPTURE pressed")
+            self._set_reading(False, now)      # start from nothing: only what is read from now on counts
+            self._set_reading(True, now)
+        self._refresh_buttons()
+
+    def _set_reading(self, on, now):
+        """Read the boards, or stop: with auto detect off only while a CAPTURE
+        is under way (and its result is shown), so the live view is clear and
+        the PC idle in between. Either way the boards are tracked afresh."""
+        if on == self._reading:
+            return
+        self._reading = on
+        self.worker.set_scanning(on)
+        self.tracker.reset()
+        self.view.set_overlays([], None)
+        self._refresh_scene(now, raw_detected=False)
+        self.engine.reset_observation()
 
     def _update_pause(self):
         self.engine.set_paused(self._editing or self._dialog_open)
@@ -1451,6 +1514,10 @@ class MainWindow(QMainWindow):
         self.engine.capture_delay = old["capture_delay_seconds"]
         self.engine.lost_reset = old["barcode_lost_reset_seconds"]
         self.engine.alert_delay = old["alert_delay_seconds"]
+        if bool(old["auto_detect"]) != self.engine.auto:
+            self.engine.set_auto(bool(old["auto_detect"]))
+            self._set_reading(self.engine.wants_scans(time.monotonic()), time.monotonic())
+            self._refresh_buttons()
         self.tracker.stable_reads = max(1, int(old["barcode_stable_reads"]))
         self.tracker.lost_after = old["barcode_lost_reset_seconds"]
         self.view.set_show_codes(bool(old["show_all_barcodes"]))

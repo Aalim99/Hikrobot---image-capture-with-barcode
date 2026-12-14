@@ -196,12 +196,22 @@ class SettingsDialog(QDialog):
 
         # ---- auto capture ----
         auto, form, _ = _section("Auto-capture")
+        self.auto_detect = QCheckBox("Find the boards and capture by itself")
+        self.auto_detect.setChecked(bool(settings.get("auto_detect", True)))
+        self.auto_detect.setToolTip("On: the boards are read all the time and captured as soon as every SN is read.\n"
+                                    "Off: nothing is read until CAPTURE (F2) is pressed; then the boards in view "
+                                    "are read and captured once.")
+        form.addRow("Auto detect", self.auto_detect)
         self.delay = _spin(0, 60, float(settings["capture_delay_seconds"]), decimals=1, step=0.5, suffix=" s")
         form.addRow("Delay after barcode is read", self.delay)
         self.lost_reset = _spin(0, 60, float(settings["barcode_lost_reset_seconds"]), decimals=1, step=0.5, suffix=" s")
         form.addRow("Barcode gone before re-capture", self.lost_reset)
         self.stable_reads = _spin(1, 10, int(settings["barcode_stable_reads"]))
         form.addRow("Identical reads required", self.stable_reads)
+        # the delay and the re-capture wait only apply when the boards are captured by themselves
+        self.auto_detect.toggled.connect(lambda on: (self.delay.setEnabled(on), self.lost_reset.setEnabled(on)))
+        self.delay.setEnabled(self.auto_detect.isChecked())
+        self.lost_reset.setEnabled(self.auto_detect.isChecked())
         self.show_all = QCheckBox("Show every barcode, not just the SNs")
         self.show_all.setChecked(bool(settings.get("show_all_barcodes", False)))
         form.addRow("Setup aid", self.show_all)
@@ -399,6 +409,7 @@ class SettingsDialog(QDialog):
             "output_dir": self.output_dir.text().strip(),
             "image_format": self.image_format.currentData(),
             "jpeg_quality": int(self.jpeg_quality.value()),
+            "auto_detect": self.auto_detect.isChecked(),
             "capture_delay_seconds": float(self.delay.value()),
             "barcode_lost_reset_seconds": float(self.lost_reset.value()),
             "barcode_stable_reads": int(self.stable_reads.value()),

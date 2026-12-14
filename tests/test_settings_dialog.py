@@ -85,6 +85,7 @@ def test_values_reflect_the_edited_fields(fake, make_dialog):
     dialog.gamma_override.setChecked(True)
     dialog.gamma.setValue(2.2)
     dialog.fps.setValue(12)
+    dialog.auto_detect.setChecked(False)
     dialog.delay.setValue(2.5)
     dialog.lost_reset.setValue(3)
     dialog.stable_reads.setValue(4)
@@ -98,7 +99,7 @@ def test_values_reflect_the_edited_fields(fake, make_dialog):
         "output_dir": "D:/Boards", "image_format": "png", "jpeg_quality": 80, "camera_serial": "",
         "exposure_auto": False, "exposure_us": 4500.0, "gain_auto": False, "gain_db": 6.5,
         "white_balance": "auto", "gamma_override": True, "gamma": 2.2,
-        "acquisition_fps": 12.0, "capture_delay_seconds": 2.5,
+        "acquisition_fps": 12.0, "auto_detect": False, "capture_delay_seconds": 2.5,
         "barcode_lost_reset_seconds": 3.0, "barcode_stable_reads": 4,
         "alerts_enabled": False, "alert_sound": True, "alert_delay_seconds": 4.5, "show_all_barcodes": True,
         "alert_modes": {**{kind.key: alerts.ALERT for kind in alerts.KINDS}, "blurred": alerts.IGNORE},
@@ -196,6 +197,20 @@ def test_alert_sound_and_delay_follow_the_alert_switch(fake, make_dialog):
     assert dialog.alert_sound.isEnabled() and dialog.alert_delay.isEnabled()
     dialog.alerts_enabled.setChecked(False)
     assert not dialog.alert_sound.isEnabled() and not dialog.alert_delay.isEnabled()
+
+
+def test_auto_detect_is_on_by_default_and_owns_the_timing_fields(fake, make_dialog):
+    dialog = make_dialog(None, settings())
+    assert config.DEFAULT_SETTINGS["auto_detect"] is True
+    assert dialog.auto_detect.isChecked() and dialog.values()["auto_detect"] is True
+    assert dialog.delay.isEnabled() and dialog.lost_reset.isEnabled()
+    dialog.auto_detect.setChecked(False)                   # CAPTURE button: no countdown, nothing to lose
+    assert not dialog.delay.isEnabled() and not dialog.lost_reset.isEnabled()
+    assert dialog.values()["auto_detect"] is False
+    assert dialog.stable_reads.isEnabled()                 # still how many reads make an SN sure
+
+    saved_off = make_dialog(None, settings(auto_detect=False))
+    assert not saved_off.auto_detect.isChecked() and not saved_off.delay.isEnabled()
 
 
 @pytest.mark.parametrize("tab", [0, 1], ids=["general", "alerts"])

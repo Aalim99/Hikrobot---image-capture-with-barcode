@@ -1205,6 +1205,140 @@ def test_the_focus_meter_shows_while_zoomed_in(cut_rig):
     assert 80 < percent < 120
 
 
+# ---------- auto detect off: one capture per CAPTURE press ----------
+
+@pytest.fixture
+def manual_rig(qapp, tmp_path, monkeypatch):
+    rig = make_rig(qapp, tmp_path, monkeypatch, Profile(name="Cut product", panel_enabled=False), auto_detect=False)
+    yield rig
+    rig.win.close()
+
+
+def press_f2(rig):
+    rig.win.activateWindow()
+    rig.win.find_entry.setFocus()
+    QTest.keyClick(rig.win.find_entry, Qt.Key_F2)
+
+
+def idle(win):
+    """Auto detect off and no CAPTURE under way: nothing read, nothing drawn."""
+    return (win.pill.text().endswith("READY") and not win.engine.shot and not win._scene.boards
+            and not win.view._detections)
+
+
+def log_text(caplog):
+    return "\n".join(r.getMessage() for r in caplog.records if r.name.startswith("barcode"))
+
+
+def test_with_auto_detect_off_the_boards_are_read_and_captured_only_when_capture_is_pressed(manual_rig, caplog):
+    caplog.set_level(logging.INFO, logger="barcode")
+    win = manual_rig.win
+    assert win.start_btn.text() == "◉  CAPTURE   (F2)" and not win.engine.auto
+    image, _ = cut_scene(SIX, size=SIZE, angles=[0] * 6)
+    manual_rig.show(image)
+    pump(1200)
+    assert idle(win), "boards in view are not read before CAPTURE is pressed"
+    assert "scans/s" not in win.live_chip.text() and "Press CAPTURE (F2)" in win.detail_label.text()
+    assert manual_rig.files() == []
+
+    press_f2(manual_rig)
+    assert win.engine.shot or win.session_count == 1
+    assert wait_until(lambda: win.session_count == 1)
+    assert (manual_rig.captures / SIX[0] / f"{SIX[0]}_attempt_1.jpg").exists()
+    assert "Capture: CAPTURE button (every board read); 6 boards" in log_text(caplog)
+    assert report_rows(manual_rig)[0]["Trigger"] == "CAPTURE button (every board read)"
+
+    # the result is shown for a moment, then reading stops and the outlines go
+    assert wait_until(lambda: idle(win))
+    pump(1000)
+    assert win.session_count == 1 and idle(win), "one press, one capture"
+
+    # the same boards, still in view, are captured again by the next press: no need to take them away
+    win.start_btn.click()
+    assert wait_until(lambda: win.session_count == 2)
+    assert (manual_rig.captures / SIX[0] / f"{SIX[0]}_attempt_2.jpg").exists()
+
+
+def test_capture_holds_on_a_board_without_sn_and_the_sn_can_be_typed(manual_rig):
+    win = manual_rig.win
+    image, _ = cut_scene(SIX, size=SIZE, unreadable=(SIX[2],), angles=[0] * 6)
+    manual_rig.show(image)
+    win.start_btn.click()
+    assert wait_until(lambda: win.alert.isVisible())
+    assert "Board 3: SN not read" in win.alert_text.text()
+    assert win.start_btn.text() == "■  CANCEL   (F2)"
+    pump(800)
+    assert manual_rig.files() == [], "the press waits for every SN, as auto detect does"
+
+    board3 = next(b for b in win._scene.boards if b.number == 3)
+    FakeDialog.answers = [SIX[2]]
+    QTest.mouseClick(win.view, Qt.LeftButton, Qt.NoModifier, manual_rig.pos(*board3.center))
+    assert wait_until(lambda: win.session_count == 1)
+    assert (manual_rig.captures / SIX[2] / f"{SIX[2]}_attempt_1.jpg").exists()
+    assert not win.alert.isVisible() and win.start_btn.text() == "◉  CAPTURE   (F2)"
+    assert wait_until(lambda: idle(win))
+
+
+def test_capture_anyway_saves_what_the_press_found(manual_rig):
+    win = manual_rig.win
+    image, _ = cut_scene(SIX, size=SIZE, unreadable=(SIX[1],), angles=[0] * 6)
+    manual_rig.show(image)
+    win.start_btn.click()
+    assert wait_until(lambda: win.alert.isVisible())
+    win.alert_anyway_btn.click()
+    assert wait_until(lambda: win.session_count == 1)
+    batch = manual_rig.captures / f"BATCH_{SIX[0]}"
+    assert (batch / f"BATCH_{SIX[0]}_attempt_1_02_NOT_READ.jpg").exists()
+    assert not win.engine.shot and wait_until(lambda: idle(win))
+    pump(800)
+    assert win.session_count == 1
+
+
+def test_pressing_again_cancels_and_an_empty_view_says_nothing_was_captured(manual_rig, caplog, monkeypatch):
+    caplog.set_level(logging.INFO, logger="barcode")
+    monkeypatch.setattr(capture_engine, "SHOT_GIVE_UP_SECONDS", 1.0)
+    win = manual_rig.win
+    image, _ = cut_scene(SIX, size=SIZE, unreadable=(SIX[1],), angles=[0] * 6)
+    manual_rig.show(image)
+    win.start_btn.click()
+    assert wait_until(lambda: win.alert.isVisible())
+    win.start_btn.click()                                   # CANCEL
+    assert win.start_btn.text() == "◉  CAPTURE   (F2)"
+    assert wait_until(lambda: idle(win) and not win.alert.isVisible())
+    pump(600)
+    assert manual_rig.files() == [] and "CAPTURE cancelled" in log_text(caplog)
+
+    manual_rig.show(None)                                   # nothing on the table
+    win.start_btn.click()
+    assert wait_until(lambda: win.pill.text().endswith("NOTHING CAPTURED"))
+    assert "no board found in view" in win.detail_label.text()
+    assert win.start_btn.text() == "◉  CAPTURE   (F2)" and not win.engine.shot
+    assert "CAPTURE: Nothing captured: no board found in view" in log_text(caplog)
+    assert wait_until(lambda: idle(win), timeout=capture_engine.FLASH_SECONDS * 2 + 3)
+    assert manual_rig.files() == [] and win.session_count == 0
+
+
+def test_auto_detect_is_switched_in_settings_without_a_restart(cut_rig):
+    win = cut_rig.win
+    image, _ = cut_scene(SIX, size=SIZE, angles=[0] * 6)
+    cut_rig.show(image)
+    assert wait_until(lambda: len(win._scene.boards) == 6)  # auto detect reads even before START
+
+    win._apply_settings({"auto_detect": False})
+    assert win.start_btn.text() == "◉  CAPTURE   (F2)" and config.load_settings()["auto_detect"] is False
+    assert wait_until(lambda: idle(win))
+    pump(800)
+    assert idle(win) and cut_rig.files() == []
+
+    win._apply_settings({"auto_detect": True})
+    assert win.start_btn.text() == "▶  START   (F2)"
+    assert wait_until(lambda: len(win._scene.boards) == 6)
+    pump(600)
+    assert cut_rig.files() == [], "back to auto detect, still waiting for START"
+    cut_rig.arm()
+    assert wait_until(lambda: win.session_count == 1)
+
+
 def test_profiles_lists_only_the_codes_read_in_the_last_few_seconds():
     from types import SimpleNamespace
     limit = main_window_module.CODES_IN_VIEW_SECONDS

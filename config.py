@@ -22,6 +22,7 @@ DEFAULT_SETTINGS = {
     "gamma_override": False,      # False = leave gamma as the camera has it
     "gamma": 1.0,                 # used when gamma_override is on
     "acquisition_fps": 10.0,      # cap; full-res 8-bit Bayer is ~26 MB/frame at 26 MP
+    "auto_detect": True,          # find the boards and capture by itself; False = only when CAPTURE (F2) is pressed
     "capture_delay_seconds": 1.5,
     "barcode_lost_reset_seconds": 1.5,
     "image_format": "jpg",        # "jpg" or "png" (lossless, larger and slower to write)

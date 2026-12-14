@@ -1,5 +1,5 @@
 from board_tracker import Scene, SceneBoard
-from capture_engine import FLASH_SECONDS, CaptureEngine
+from capture_engine import FLASH_SECONDS, SHOT_GIVE_UP_SECONDS, CaptureEngine
 
 
 def make(delay=2.0, lost=1.5, alert=2.0):
@@ -377,3 +377,87 @@ def test_boards_taken_away_can_be_recaptured_after_lost_reset_not_twice_that():
         engine.observe(t, scene_of(*SIX), raw_detected=False)
     engine.observe(1.7, Scene(), raw_detected=False)
     assert engine.last_captured_key is None, "1.1 s without a sighting must be enough with lost_reset=1.0"
+
+
+# ---------- auto detect off: one capture for each CAPTURE press ----------
+
+def manual(**kw):
+    engine = make(**kw)
+    engine.set_auto(False)
+    return engine
+
+
+def test_without_auto_detect_nothing_is_captured_until_capture_is_pressed():
+    engine = manual()
+    for now in (0.0, 1.0, 5.0, 30.0):
+        tick = watch(engine, now, "SN1")
+        assert tick.capture is None and tick.status.kind == "ready"
+    assert not engine.wants_scans(30.0)
+    engine.arm_shot(31.0)
+    assert engine.wants_scans(31.0)
+
+
+def test_capture_reads_the_boards_and_captures_at_once_without_a_countdown():
+    engine = manual(delay=2.0)
+    engine.arm_shot(0.0)
+    assert engine.tick(0.0).status.kind == "looking"            # the earlier reading was forgotten
+    tick = watch(engine, 0.3, "SN1")
+    assert sn_of(tick.capture) == "SN1" and tick.status.kind == "saving"
+    assert not engine.shot and watch(engine, 0.4, "SN1").capture is None     # one press, one capture
+    engine.report_saved("SN1", 1, now=0.5)
+    assert engine.tick(0.6).status.kind == "saved" and engine.wants_scans(0.6)
+    assert engine.tick(0.6 + FLASH_SECONDS).status.kind == "ready"
+    assert not engine.wants_scans(0.6 + FLASH_SECONDS)
+
+
+def test_pressing_capture_again_captures_the_same_boards_again_as_a_new_attempt():
+    engine = manual()
+    engine.arm_shot(0.0)
+    assert sn_of(watch(engine, 0.1, "SN1").capture) == "SN1"
+    engine.report_saved("SN1", 1, now=0.2)
+    engine.arm_shot(1.0)                       # the boards never left
+    assert sn_of(watch(engine, 1.1, "SN1").capture) == "SN1"
+
+
+def test_a_board_without_sn_holds_the_shot_with_the_alert_until_it_is_fixed():
+    engine = manual(alert=2.0)
+    engine.arm_shot(0.0)
+    assert watch(engine, 0.2, None).status.kind == "reading"
+    late = watch(engine, 2.5, None)
+    assert late.status.kind == "attention" and late.capture is None and engine.shot
+    engine.set_paused(True)                    # the operator clicks the board to type its SN
+    assert engine.tick(3.0).status.kind == "paused" and engine.shot
+    engine.set_paused(False)
+    assert sn_of(watch(engine, 9.0, "SN1").capture) == "SN1"     # the shot did not give up meanwhile
+
+
+def test_capture_anyway_ends_the_shot_too():
+    engine = manual(alert=0.5)
+    engine.arm_shot(0.0)
+    see(engine, 1.0, None)
+    assert engine.tick(1.6).status.kind == "attention"
+    assert engine.force_capture(1.7) is not None and not engine.shot
+    assert engine.tick(1.8).status.kind == "saving"
+
+
+def test_a_capture_that_finds_nothing_gives_up_and_says_so():
+    engine = manual()
+    engine.arm_shot(0.0)
+    see(engine, 1.0, None, raw=False)
+    assert engine.tick(1.0).status.kind == "looking"
+    tick = engine.tick(SHOT_GIVE_UP_SECONDS + 0.1)
+    assert tick.status.kind == "nothing" and "no board found" in tick.status.detail and not engine.shot
+    assert engine.tick(SHOT_GIVE_UP_SECONDS + 1.0).status.kind == "nothing"      # said for a while
+    engine.arm_shot(10.0)
+    see(engine, 10.5, None, raw=False, unreadable=True)
+    assert engine.tick(10.5).status.kind == "unreadable"
+    assert "too small or blurred" in engine.tick(10.0 + SHOT_GIVE_UP_SECONDS + 0.1).status.detail
+
+
+def test_switching_auto_detect_back_on_captures_by_itself_again():
+    engine = manual(delay=1.0)
+    engine.arm_shot(0.0)
+    engine.set_auto(True)
+    assert not engine.shot and engine.wants_scans(0.0)
+    assert watch(engine, 1.0, "SN1").status.kind == "countdown"
+    assert sn_of(watch(engine, 2.0, "SN1").capture) == "SN1"

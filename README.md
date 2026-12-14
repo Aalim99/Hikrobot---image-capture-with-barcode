@@ -40,7 +40,11 @@ serial number. A whole panel or a batch of cut boards is handled at once:
 > (tiada setting khas).
 > **SN LIST → Import…** = senarai SN dari Excel (satu kolum); SN yang tiada dalam senarai
 > = merah "NOT IN LIST", capture ditahan. Gambar kabur/gelap/terang = merah "BLURRED"
-> dll., capture ditahan. **Capture anyway** sentiasa boleh. **Settings → tab Alerts**:
+> dll., capture ditahan. **Capture anyway** sentiasa boleh.
+> Nak tekan butang sendiri? **Settings → Auto-capture → Auto detect** OFF: butang jadi
+> **CAPTURE (F2)**; selagi tak tekan, tiada apa dibaca (tiada outline). Tekan sekali = baca
+> board dalam view dan capture sekali (board tanpa SN ditahan dengan alert merah macam
+> biasa; tekan lagi = CANCEL). Default ON. **Settings → tab Alerts**:
 > setiap alert (contoh *Image blurred*) boleh pilih **Hold + alert** (tahan, banner
 > merah + bunyi), **Hold silently** (tahan, board merah, tiada banner/bunyi) atau
 > **Ignore** (bukan masalah: capture terus, tapi tetap direkod dalam laporan dan log).
@@ -250,6 +254,7 @@ python main.py          (or double-click run.bat, or ProjectSandwich.exe)
 |---|---|
 | **PRODUCT** / **Profiles…** | Pick or edit the product profile (rules above) |
 | **START / STOP** (F2) | Arms / disarms auto-capture. While stopped nothing is saved, but reading continues on screen |
+| **CAPTURE / CANCEL** (F2) | In place of START / STOP when *Auto detect* is off (see *Capturing at the press of a button*): reads the boards in view and captures them once; pressed again while it is still reading, cancels |
 | **Barcode edit** (F3) | The product's scan area and barcode image settings (see *Barcode edit* below). Drag on empty space to draw the scan area, drag inside to move, drag a handle to resize; Enter or **Done** = keep, Esc or **Cancel** = keep the old ones, **Clear box** = scan the whole picture |
 | Click a board | Type or scan its SN (a handheld scanner works like a keyboard). Typed SNs are shown amber and marked `manual` in the files |
 | **Zoom**: mouse wheel, **− / + / Fit** above the picture, or `+` `-` `0` keys | Zooms about the mouse. Drag to move the zoomed picture (right-drag also works while editing the scan area); double-click or `0` = whole frame. Zoomed in, the picture comes straight from the full-resolution frame, so you see the real sensor pixels: good for checking focus and labels. Clicking boards and editing the scan area work while zoomed |
@@ -312,6 +317,31 @@ lighting +45 ms (about 90 ms without settings, 165 ms with all of them).
    *Barcode gone before re-capture* seconds and they can be captured again, as
    `_attempt_2` (nothing is overwritten). If they were captured before, the status says
    so before the shot.
+
+### Capturing at the press of a button (Auto detect off)
+
+**Settings → Auto-capture → Auto detect** (on by default) can be switched off when the
+operator wants to decide when the picture is taken. START / STOP then becomes
+**CAPTURE (F2)**:
+
+- **Before the press nothing is read**: no outlines, no labels, no countdown, and the PC
+  is idle. The live view still moves. The status says **READY**.
+- **CAPTURE** reads the boards in view from that moment and captures them **once**, as
+  soon as every board has its SN (and everything else in step 2 above is right), with no
+  countdown. The same boards still in view are captured again by the next press (as
+  `_attempt_2`): there is no need to take them away first.
+- **A problem holds the press, the same as in auto**: a board without an SN, an SN not
+  in the SN list, a blurred picture... turns red and, after *Alert after*, the red banner
+  and beep say why. Click the board to type its SN, or **Capture anyway**. The button
+  says **CANCEL (F2)** meanwhile; pressing it gives up without saving.
+- If no board is found within 5 s, the status says **NOTHING CAPTURED** and why (no
+  board in view, or a barcode too small or blurred to read), and nothing is saved.
+- After the capture the result is shown for a moment, then reading stops and the
+  outlines go until the next press.
+
+*Delay after barcode is read* and *Barcode gone before re-capture* only apply to auto
+detect, so they are greyed out while it is off. *Single board, typed* + **Capture now**
+works either way. The report's *Trigger* column says `CAPTURE button` for these captures.
 
 ### Saved files
 
@@ -508,8 +538,9 @@ any unexpected error with its details. One file per day, the last 30 days are ke
 | White balance | *Camera default* leaves it as the camera has it. *Auto* / *Off* are sent to the camera. **Balance now** measures it once (point the camera at a white or grey sheet first) |
 | Gamma | Tick *Set* to send a gamma value (0.1-4.0) to the camera |
 | Frame rate cap | Default 10 fps; barcodes do not need more and it keeps the USB link comfortable |
-| Delay after barcode is read | Countdown before the shot |
-| Barcode gone before re-capture | How long the boards must be out of view before they can be captured again |
+| Auto detect | On (default): the boards are read all the time and captured by themselves once START is pressed. Off: nothing is read until **CAPTURE** (F2) is pressed (see *Capturing at the press of a button*) |
+| Delay after barcode is read | Countdown before the shot (auto detect only) |
+| Barcode gone before re-capture | How long the boards must be out of view before they can be captured again (auto detect only) |
 | Identical reads required | How many times an SN must be read on a board before it counts |
 | **Alerts** tab | The red banner, its beep, *Alert after*, and Hold + alert / Hold silently / Ignore for each problem (see *Alerts*) |
 | Show every barcode | Draws every code, not just the SNs, and reads every barcode type on every scan (slower): a setup aid for writing profile rules |
@@ -679,7 +710,7 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
-The suite (564 tests) needs no hardware and no display, and runs on Windows on every
+The suite (577 tests) needs no hardware and no display, and runs on Windows on every
 push (GitHub Actions, before the .exe is built). Board finding, numbering, rules,
 tracking, the capture logic and saving run on synthetic boards drawn by
 `synthetic_boards.py`; the window is driven end to end with a stage camera. The Hikrobot

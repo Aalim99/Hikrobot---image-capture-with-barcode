@@ -27,6 +27,14 @@ already (see _filled_in).
 A scene that stays incomplete for `alert_delay` seconds turns into an
 "attention" status, which the UI shows as the red alert banner.
 
+With auto detect off (set_auto(False)) nothing happens by itself: the
+status is "ready" until the operator presses CAPTURE (arm_shot). That shot
+reads the boards and captures them as soon as they are complete, at once
+(no countdown, and the same boards again become a new attempt). A shot
+whose boards have problems holds with the alert, as above, until the
+operator fixes them or presses Capture anyway; one that finds nothing at
+all gives up after SHOT_GIVE_UP_SECONDS. Either way one shot is one capture.
+
 Feed it with observe() whenever a scan finishes and call tick() on a timer.
 """
 from dataclasses import dataclass
@@ -37,6 +45,7 @@ WATCHING = "WATCHING"
 COUNTDOWN = "COUNTDOWN"
 
 FLASH_SECONDS = 2.5
+SHOT_GIVE_UP_SECONDS = 5.0        # manual: a CAPTURE that finds no board at all ends after this
 STALE_OBSERVATION_SECONDS = 5.0   # a scan result older than this is no longer trusted
 EMPTY_SCENE = Scene()
 
@@ -56,7 +65,9 @@ class Status:
     """What the UI should show right now. `kind` is one of:
 
     stopped, paused, countdown, saving, saved, failed, blocked, already,
-    attention, reading, unreadable, watching.
+    attention, reading, unreadable, watching; with auto detect off also
+    ready (waiting for CAPTURE), looking (a CAPTURE finding the boards) and
+    nothing (a CAPTURE that found no board).
     """
     kind: str
     scene: Scene = EMPTY_SCENE
@@ -80,6 +91,9 @@ class CaptureEngine:
 
         self.running = True    # operator armed the station (Start/Stop)
         self.paused = False    # a dialog / scan-area edit is in progress
+        self.auto = True       # auto detect: capture by itself; off = only when CAPTURE is pressed
+        self.shot = False      # auto detect off: CAPTURE was pressed and has not captured yet
+        self._shot_started = 0.0
 
         self.state = WATCHING
         self.current_key = None
@@ -95,6 +109,7 @@ class CaptureEngine:
         self._saving = False       # a capture was requested and is not written yet
         self._flash_until = 0.0
         self._flash_ok = True
+        self._flash_kind = "failed"   # what a flash that is not ok shows: failed, or nothing (manual)
         self._flash_text = ""
         self._failed = ""          # why the last capture was not saved ("" once one is saved)
 
@@ -132,6 +147,31 @@ class CaptureEngine:
     def start(self):
         self.running = True
 
+    def set_auto(self, auto: bool):
+        """Auto detect on (capture by itself) or off (only when CAPTURE is pressed)."""
+        self.auto = bool(auto)
+        self.shot = False
+        self._cancel_countdown()
+
+    def arm_shot(self, now: float):
+        """Auto detect off: CAPTURE was pressed. Forget what was read before it
+        and what was captured last, so these boards are read afresh and
+        captured even if they are the same as last time."""
+        self.shot = True
+        self._shot_started = now
+        self.last_captured_key = None
+        self._flash_until = 0.0
+        self._failed = ""
+        self.reset_observation()
+
+    def cancel_shot(self):
+        self.shot = False
+
+    def wants_scans(self, now: float) -> bool:
+        """Should the boards be read now? Always with auto detect; without it
+        only while a CAPTURE is under way, being saved or just saved."""
+        return self.auto or self.shot or self._saving or now < self._flash_until
+
     def stop(self):
         """Disarm. Abandons a countdown in flight rather than firing after Stop."""
         self.running = False
@@ -148,6 +188,7 @@ class CaptureEngine:
         self.last_captured_key = key
         self.last_seen_time = now
         self._saving = True
+        self.shot = False
         self._cancel_countdown()
 
     def report_saved(self, title: str, attempt: int, now: float):
@@ -161,6 +202,7 @@ class CaptureEngine:
         self._saving = False
         self._failed = message
         self._flash_ok = False
+        self._flash_kind = "failed"
         self._flash_text = message
         self._flash_until = now + FLASH_SECONDS * 2
 
@@ -176,6 +218,8 @@ class CaptureEngine:
         scene, unreadable = self._fresh_scene(now)
         ready = scene.key if scene.complete else None
 
+        if not self.auto:
+            return self._manual_tick(now, scene, ready, unreadable, blocked)
         if not self.running:
             return Tick(Status("stopped", scene))
 
@@ -247,6 +291,33 @@ class CaptureEngine:
         return scene
 
     # ---------- internals ----------
+
+    def _manual_tick(self, now, scene, ready, unreadable, blocked):
+        """Auto detect off: one capture for each CAPTURE press."""
+        if self.paused:   # a dialog (an SN being typed for this shot) or Barcode edit: the shot waits
+            return Tick(Status("paused"))
+        if self._saving:
+            return Tick(Status("saving", scene))
+        if not self.shot:
+            if now < self._flash_until:
+                return Tick(Status("saved" if self._flash_ok else self._flash_kind, scene, detail=self._flash_text))
+            return Tick(Status("ready"))
+        if blocked:
+            return Tick(Status("blocked", detail=blocked))
+        if ready is not None:
+            self.begin_capture(ready, now)
+            return Tick(Status("saving", scene), capture=scene)
+        if not scene.empty:
+            return self._incomplete(now, scene)
+        if now - self._shot_started >= SHOT_GIVE_UP_SECONDS:
+            self.shot = False
+            self._flash_ok = False
+            self._flash_kind = "nothing"
+            self._flash_text = ("Nothing captured: a barcode is in view but too small or blurred to read"
+                                if unreadable else "Nothing captured: no board found in view")
+            self._flash_until = now + FLASH_SECONDS * 2
+            return Tick(Status("nothing", detail=self._flash_text))
+        return Tick(Status("unreadable" if unreadable else "looking"))
 
     def _incomplete(self, now, scene):
         waited = self._problem_since is not None and now - self._problem_since >= self.alert_delay
