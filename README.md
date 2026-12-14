@@ -157,7 +157,8 @@ edits them:
 | Field | Meaning |
 |---|---|
 | Board SN is a | **1D barcode** or **2D code** (QR/DataMatrix). One product never mixes them |
-| SN pattern | A regular expression the SN must match, e.g. `^\d{8}$` (exactly 8 digits). Presets are in the list; type a code from a label in **Test** to check it |
+| SN pattern | A regular expression the SN must match, e.g. `^\d{8}$` (exactly 8 digits). Presets are in the list (*Letters and digits (no -)* takes no dash; *Letters, digits and -* does); type a code from a label in **Test** to check it |
+| Codes in view | The codes the camera read in the last 10 seconds. Picking one puts it in **Test**, which also checks its type (1D/2D). **Use as SN** sets *Board SN is a* and the *SN pattern* from it: the same digits, letters and other characters in the same places, e.g. `1234B56B7654321-000008` gives `^\d{4}[A-Z]\d{2}[A-Z]\d{7}-\d{6}$`. Edit the pattern if the SN's length can vary |
 | Panel | **Panel code required**: the panel's 2D code must be read and becomes the folder title. Turn it off for boards that are already cut |
 | Panel pattern | Optional rule for the panel code. Empty = any 2D code that is not on a board |
 | Boards in view | How many boards to expect (0 = however many are there). A different count raises the alert |
@@ -168,6 +169,14 @@ A label usually has several codes. On a typical memory-module label, for example
 (`12349524`), the UPN, the customer part number and `7654321`. With 1D + `^\d{8}$`, only
 the SN qualifies. Turn on **Settings → Show every barcode** to see all codes on screen
 while you work out a rule.
+
+**Setting up a new product**: put one of its boards under the camera, open **Profiles…**,
+pick the board's SN under **Codes in view** and press **Use as SN**. When codes are read
+on the boards but the profile takes none of them as SN (wrong code type or pattern),
+each board shows the code it read with **NOT AN SN**, and the alert says which code and
+which rule, e.g. *Board 1: read 1234B56B7654321-000008 (DataMatrix), but it is not an SN
+for this product (2D code, pattern ^[A-Z0-9]+$)*. That is only said while no board in
+view has its SN read; otherwise a board without SN is simply **NOT READ**.
 
 The scan area (the box you drag with **Edit area**), the learned board size and the
 learned normal picture (see *Image quality check*) are stored per profile too.
@@ -531,6 +540,13 @@ product's boards cut once with panel mode OFF; see "Board size learned" in Profi
 **The wrong code is taken as the SN**: tighten the profile's SN pattern, and check the
 code type (1D/2D). Use *Show every barcode* to see what each code contains.
 
+**Every board shows NOT AN SN (or NOT READ) though the codes are clearly there**: the
+profile's SN rule does not take them. Most often the pattern leaves out a character the
+SN has: `^[A-Z0-9]+$` takes no `-`, so `1234B56B7654321-000008` is not an SN for it. Or
+*Board SN is a* is 1D while the SN is a DataMatrix (or the other way round). In the panel
+mode, a 2D SN the profile does not take is read as the panel code instead. Fix: Profiles…
+→ **Codes in view** → pick the SN → **Use as SN** → Save.
+
 **"Expected 6 boards, found 5"**: one board is not in view or not found; check the scan
 area covers all boards, or set *Boards in view* to 0.
 
@@ -596,7 +612,7 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
-The suite (505 tests) needs no hardware and no display, and runs on Windows on every
+The suite (529 tests) needs no hardware and no display, and runs on Windows on every
 push (GitHub Actions, before the .exe is built). Board finding, numbering, rules,
 tracking, the capture logic and saving run on synthetic boards drawn by
 `synthetic_boards.py`; the window is driven end to end with a stage camera. The Hikrobot

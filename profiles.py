@@ -37,6 +37,31 @@ DEFAULT_OUTLINE_BUFFER = 0.10
 MAX_OUTLINE_BUFFER = 0.5
 
 
+_RUNS = re.compile(r"[0-9]+|[A-Z]+|[a-z]+|.", re.S)
+_PLAIN = set("-_/:")    # literal outside a character class: left unescaped so the pattern stays readable
+
+
+def pattern_for(text: str) -> str:
+    """An SN pattern for codes shaped like `text`: the same digits, letters
+    and other characters in the same places, e.g.
+    1234B56B7654321-000008 -> ^\\d{4}[A-Z]\\d{2}[A-Z]\\d{7}-\\d{6}$
+    Edit it by hand when the length can vary. "" for an empty text."""
+    parts = []
+    for run in _RUNS.finditer(text or ""):
+        chunk = run.group()
+        n = len(chunk)
+        count = f"{{{n}}}" if n > 1 else ""
+        if chunk[0] in "0123456789":
+            parts.append(r"\d" + count)
+        elif "A" <= chunk[0] <= "Z":
+            parts.append("[A-Z]" + count)
+        elif "a" <= chunk[0] <= "z":
+            parts.append("[a-z]" + count)
+        else:
+            parts.append(chunk if chunk in _PLAIN else f"\\x{ord(chunk):02x}" if ord(chunk) < 32 else re.escape(chunk))
+    return f"^{''.join(parts)}$" if parts else ""
+
+
 def _compile(pattern):
     if not pattern:
         return None
@@ -69,6 +94,11 @@ class Profile:
 
     def panel_regex(self):
         return _compile(self.panel_pattern)
+
+    def sn_rule(self) -> str:
+        """The SN rule in words, for messages: e.g. "2D code, pattern ^[A-Z0-9]+$"."""
+        kind = "2D code" if self.board_code == "2d" else "1D barcode"
+        return f"{kind}, pattern {self.sn_pattern}" if self.sn_pattern else f"{kind}, no pattern"
 
     def errors(self) -> list:
         problems = []

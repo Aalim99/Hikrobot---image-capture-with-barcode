@@ -60,6 +60,21 @@ def board_colour(board) -> str:
     return BOARD_COLOURS.get(board.source, "err")
 
 
+def board_text(board) -> str:
+    """The board's label under its number: its SN, or what is wrong."""
+    if board.sn:
+        text = board.sn
+    elif board.source == "conflict":
+        text = "TWO SNs - click"
+    elif board.rejected:
+        text = f"{board.rejected[0][0]} · NOT AN SN - click"   # read, but the profile does not take it as SN
+    else:
+        text = "NOT READ - click"
+    if board.issues:
+        text += f" · {issue_text(board.issues)}"
+    return text
+
+
 class VideoView(QWidget):
     editChanged = Signal()        # the working box changed (a drag finished)
     editFinished = Signal(bool)   # Enter (True = keep) or Esc (False = discard)
@@ -585,15 +600,7 @@ class VideoView(QWidget):
             painter.setFont(sans(11, 800))
             painter.drawText(QRectF(badge.x() - radius, badge.y() - radius, 2 * radius, 2 * radius),
                              Qt.AlignCenter, str(board.number))
-            if board.sn:
-                text = board.sn
-            elif board.source == "conflict":
-                text = "TWO SNs - click"
-            else:
-                text = "NOT READ - click"
-            if board.issues:
-                text += f" · {issue_text(board.issues)}"
-            self._chip(painter, text, badge.x(), badge.y() + radius + 4, colour, BOARD_INK[colour],
+            self._chip(painter, board_text(board), badge.x(), badge.y() + radius + 4, colour, BOARD_INK[colour],
                        center=True, bounds=visible, font=mono(9, 700))
 
         if self._scene.panel:

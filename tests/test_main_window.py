@@ -601,6 +601,44 @@ def test_switching_product_changes_the_rules(cut_rig):
     assert wait_until(lambda: win._scene.boards and all(b.sn is None for b in win._scene.boards))
 
 
+def test_codes_the_profile_does_not_take_are_named_and_one_click_in_profiles_fixes_it(cut_rig, monkeypatch):
+    from ui.profile_dialog import ProfileDialog
+    win = cut_rig.win
+    win.profiles.put(Profile(name="Ten digits", sn_pattern=r"^\d{10}$", panel_enabled=False))
+    win._fill_profile_combo()
+    win._profile_chosen(win.profile_combo.findText("Ten digits"))
+    image, _ = cut_scene(SIX, size=SIZE, angles=[0] * 6)
+    cut_rig.show(image)
+    cut_rig.arm()
+    assert wait_until(lambda: len(win._scene.boards) == 6 and all(b.rejected for b in win._scene.boards))
+    assert wait_until(lambda: win.alert.isVisible())
+    assert "but none of them is an SN for this product (1D barcode, pattern ^\\d{10}$)" in win.alert_text.text()
+    assert {code for b in win._scene.boards for code, _ in b.rejected} == set(SIX) | {"PN1000001"}
+
+    seen = {}
+
+    class PickTheSn(ProfileDialog):
+        """The operator picks board 1's SN under Codes in view, clicks Use as SN, then Save."""
+        def __init__(self, parent, store, codes=()):
+            seen["codes"] = list(codes)
+            super().__init__(parent, store, codes=codes)
+
+        def exec(self):
+            index = self.code_pick.findData(SIX[0])
+            self.code_pick.setCurrentIndex(index)
+            self.code_pick.activated.emit(index)
+            self.use_code_btn.click()
+            self._save()
+            return self.result()
+
+    monkeypatch.setattr(main_window_module, "ProfileDialog", PickTheSn)
+    win._open_profiles()
+    assert set(seen["codes"]) >= {(sn, "Code128") for sn in SIX} | {("PN1000001", "Code128")}
+    assert win.profile.name == "Ten digits" and win.profile.sn_pattern == r"^\d{8}$"
+    assert wait_until(lambda: len(win._scene.boards) == 6 and all(b.sn for b in win._scene.boards))
+    assert wait_until(lambda: win.session_count == 1)
+
+
 def test_typed_single_board_capture(cut_rig):
     cut_rig.arm()
     cut_rig.win.manual_entry.setText("HAND/TYPED:1")
@@ -1045,3 +1083,12 @@ def test_the_focus_meter_shows_while_zoomed_in(cut_rig):
     assert wait_until(lambda: "% of normal" in win.view._focus_text)
     percent = float(win.view._focus_text.split()[1].rstrip("%"))
     assert 80 < percent < 120
+
+
+def test_profiles_lists_only_the_codes_read_in_the_last_few_seconds():
+    from types import SimpleNamespace
+    limit = main_window_module.CODES_IN_VIEW_SECONDS
+    holder = SimpleNamespace(_recent_codes={("OLD-1", "QRCode"): 0.0, ("NEW-2", "DataMatrix"): 5.0,
+                                            ("NEW-1", "Code128"): limit + 1.0})
+    assert MainWindow._codes_in_view(holder, now=limit + 2.0) == [("NEW-1", "Code128"), ("NEW-2", "DataMatrix")]
+    assert holder._recent_codes == {("NEW-2", "DataMatrix"): 5.0, ("NEW-1", "Code128"): limit + 1.0}

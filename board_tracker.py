@@ -10,6 +10,9 @@ position), so reads add up instead of flickering:
   * the operator can type an SN for a board (or the panel); that wins
   * a board not seen for `lost_after` seconds is forgotten - the item was
     taken away - together with anything typed for it
+  * when no board in view has an SN read at all, but codes are read on the
+    boards, the profile is the likely cause (wrong code type or pattern):
+    the board says which code it read and that it is not an SN
 
 scene() summarises the current state for the capture engine and the UI.
 """
@@ -39,6 +42,7 @@ class SceneBoard:
     issues: tuple = ()             # board_checks issue names, e.g. ("not_in_list", "blurred")
     quality: object = None         # quality.Quality (median of the last scans), or None
     ignored: tuple = ()            # alert kinds on this board set to Ignore (alerts.apply): recorded, not held
+    rejected: tuple = ()           # (text, symbology) read on the board but not an SN for this profile
 
     @property
     def needs_operator(self) -> bool:
@@ -82,6 +86,7 @@ class _Track:
         self.box = obs.box
         self.code_length = board_geometry.code_length(obs.sn_code) if obs.sn_code is not None else None
         self.votes = Counter()
+        self.others = Counter()    # (text, symbology) of the board's codes that are not SN candidates
         self.manual = None
         self.last_seen = now
         self.qualities = deque(maxlen=QUALITY_SCANS)
@@ -149,8 +154,11 @@ class BoardTracker:
             track.box = obs.box
         if obs.sn_code is not None:
             track.code_length = board_geometry.code_length(obs.sn_code)
-        for text in obs.sn_candidates or ((obs.sn,) if obs.sn else ()):
+        sn_texts = obs.sn_candidates or ((obs.sn,) if obs.sn else ())
+        for text in sn_texts:
             track.votes[text] += 1
+        for key in dict.fromkeys((d.text, d.symbology) for d in obs.codes if d.text not in sn_texts):
+            track.others[key] += 1
         if obs.quality is not None:
             track.qualities.append(obs.quality)
         track.last_seen = now
@@ -195,18 +203,35 @@ class BoardTracker:
             return confirmed[0], "read"
         return None, "none"
 
-    def scene(self, panel_required: bool = False, expected_boards: int = 0) -> Scene:
+    def _rejected(self, track):
+        """The codes read steadily on the board that the profile does not take as its SN (at most 2)."""
+        return tuple(key for key, n in track.others.most_common(2) if n >= self.stable_reads)
+
+    def scene(self, panel_required: bool = False, expected_boards: int = 0, sn_rule: str = "") -> Scene:
+        """`sn_rule` describes the profile's SN (e.g. "2D code, pattern ^\\d{8}$") for the
+        message on a board whose codes were read but none of them is an SN."""
         ordered = reading_order(list(self._tracks.values()))
+        # an SN read on any board means the profile fits what is in view: a board without
+        # one just has its SN label unread, whatever else was read on it
+        profile_reads = any(track.votes for track in ordered)
         boards = []
         for number, track in enumerate(ordered, start=1):
             sn, source, candidates = self._resolve(track)
+            rejected = self._rejected(track) if source == "none" and not profile_reads else ()
             boards.append(SceneBoard(number, track.id, sn, source, track.box, track.center, candidates,
-                                     quality=quality_mod.combine(track.qualities)))
+                                     quality=quality_mod.combine(track.qualities), rejected=rejected))
 
         panel, panel_source = self.panel() if panel_required else (None, "off")
         problems = []
         for board in boards:
-            if board.source == "none":
+            if board.source == "none" and board.rejected:
+                read = " / ".join(f"{text} ({symbology})" for text, symbology in board.rejected)
+                rule = f" ({sn_rule})" if sn_rule else ""
+                what = "it is not an SN" if len(board.rejected) == 1 else "none of them is an SN"
+                problems.append(Problem("sn_not_read", f"Board {board.number}: read {read}, but {what} for this "
+                                                       f"product{rule} - fix the SN type or pattern in Profiles, "
+                                                       f"or click to enter", board.number))
+            elif board.source == "none":
                 problems.append(Problem("sn_not_read", f"Board {board.number}: SN not read - click it to enter",
                                         board.number))
             elif board.source == "conflict":

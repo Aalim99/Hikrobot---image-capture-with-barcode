@@ -1,5 +1,9 @@
 """Edit the product profiles: which barcode is the board SN, panel mode,
-expected board count, and the board size the app has learned."""
+expected board count, and the board size the app has learned.
+
+"Codes in view" lists the codes the camera read in the last few seconds:
+picking one tests it against the SN rule, and "Use as SN" sets the SN type
+and pattern from it (profiles.pattern_for)."""
 import copy
 
 from PySide6.QtWidgets import (
@@ -19,7 +23,8 @@ from PySide6.QtWidgets import (
 )
 
 import quality
-from profiles import MAX_OUTLINE_BUFFER, Profile
+from board_rules import is_2d
+from profiles import MAX_OUTLINE_BUFFER, Profile, pattern_for
 from ui.sizing import fit_to_content
 from ui.theme import C
 
@@ -32,10 +37,12 @@ def _note(text=""):
 
 
 class ProfileDialog(QDialog):
-    def __init__(self, parent, store):
+    def __init__(self, parent, store, codes=()):
+        """`codes`: (text, symbology) of the codes read under the camera lately."""
         super().__init__(parent)
         self.setWindowTitle("Product profiles")
         self._profiles = [copy.deepcopy(p) for p in store.profiles]
+        self._codes = {text: symbology for text, symbology in codes}
         self._active = store.active
         self._current = None
         self._loading = False
@@ -80,16 +87,41 @@ class ProfileDialog(QDialog):
         presets = QComboBox()
         presets.addItem("Presets…")
         for label, regex in (("Exactly 8 digits", r"^\d{8}$"), ("Exactly 10 digits", r"^\d{10}$"),
-                             ("Digits only, any length", r"^\d+$"), ("Letters and digits", r"^[A-Z0-9]+$")):
+                             ("Digits only, any length", r"^\d+$"), ("Letters and digits (no -)", r"^[A-Z0-9]+$"),
+                             ("Letters, digits and -", r"^[A-Z0-9-]+$")):
             presets.addItem(label, regex)
         presets.activated.connect(lambda i: i > 0 and self.pattern.setText(presets.itemData(i)))
+        self.presets = presets
         row = QHBoxLayout()
         row.addWidget(self.pattern, 1)
         row.addWidget(presets)
         form.addRow("SN pattern", row)
 
+        self.code_pick = QComboBox()
+        self.code_pick.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.code_pick.setMinimumContentsLength(24)    # long codes must not widen the dialog
+        self.use_code_btn = QPushButton("Use as SN")
+        self.use_code_btn.setEnabled(False)
+        self.use_code_btn.setProperty("variant", "ghost")
+        self.use_code_btn.setToolTip("Set 'Board SN is a' and the SN pattern from the chosen code: the same "
+                                     "digits, letters and other characters in the same places.")
+        if self._codes:
+            self.code_pick.addItem(f"Pick one of {len(self._codes)} code{'s' if len(self._codes) != 1 else ''} "
+                                   "read under the camera…")
+            for text, symbology in self._codes.items():
+                self.code_pick.addItem(f"{text}   ({symbology})", text)
+        else:
+            self.code_pick.addItem("Put a board under the camera to list its codes here")
+            self.code_pick.setEnabled(False)
+        self.code_pick.activated.connect(self._code_picked)
+        self.use_code_btn.clicked.connect(self._use_code)
+        row = QHBoxLayout()
+        row.addWidget(self.code_pick, 1)
+        row.addWidget(self.use_code_btn)
+        form.addRow("Codes in view", row)
+
         self.sample = QLineEdit()
-        self.sample.setPlaceholderText("type a code from a label to test the pattern")
+        self.sample.setPlaceholderText("type a code from a label, or pick one above, to test it")
         self.sample_result = QLabel("")
         row = QHBoxLayout()
         row.addWidget(self.sample, 1)
@@ -249,6 +281,25 @@ class ProfileDialog(QDialog):
             self._current.quality_ref = None
             self._changed()
 
+    def _code_picked(self, index):
+        text = self.code_pick.itemData(index)
+        if text:
+            self.sample.setText(text)    # tested against the SN rule (_changed)
+        self.use_code_btn.setEnabled(bool(text) and self._current is not None)
+
+    def _use_code(self):
+        """The chosen code is this product's SN: set the code type and pattern from it."""
+        text = self.code_pick.currentData()
+        if not text or self._current is None:
+            return
+        symbology = self._codes.get(text, "")
+        self._loading = True
+        self.code_type.setCurrentIndex(max(self.code_type.findData("2d" if is_2d(symbology) else "1d"), 0))
+        self.pattern.setText(pattern_for(text))
+        self.sample.setText(text)
+        self._loading = False
+        self._changed()
+
     # ---- editing ----
 
     def _changed(self, *_):
@@ -268,16 +319,10 @@ class ProfileDialog(QDialog):
         if item is not None and p.name:
             item.setText(p.name)
 
-        sample = self.sample.text().strip()
-        regex = p.sn_regex()
-        if not sample:
-            self.sample_result.setText("")
-        elif regex is not None and regex.search(sample):
-            self.sample_result.setText("✓ board SN")
-            self.sample_result.setStyleSheet(f"color: {C['ok']}; font-weight: 700;")
-        else:
-            self.sample_result.setText("✗ not an SN")
-            self.sample_result.setStyleSheet(f"color: {C['muted']}; font-weight: 700;")
+        self.sample_result.setText(self._test_text(p))
+        good = self.sample_result.text().startswith("✓")
+        self.sample_result.setStyleSheet(f"color: {C['ok' if good else 'muted']}; font-weight: 700;")
+        self.use_code_btn.setEnabled(bool(self.code_pick.currentData()))
 
         g = p.geometry
         if g:
@@ -304,6 +349,20 @@ class ProfileDialog(QDialog):
             self.quality_label.setStyleSheet(f"color: {C['muted']};")
         self.forget_quality_btn.setEnabled(bool(ref))
         self._validate()
+
+    def _test_text(self, p):
+        """The Test row's verdict on the sample: the SN rule is a code type and a pattern.
+        The type is known for a code read under the camera (Codes in view)."""
+        sample = self.sample.text().strip()
+        if not sample:
+            return ""
+        symbology = self._codes.get(sample)
+        if symbology is not None and is_2d(symbology) != (p.board_code == "2d"):
+            return f"✗ not an SN: it is a {'2D code' if is_2d(symbology) else '1D barcode'}"
+        regex = p.sn_regex()
+        if regex is not None and regex.search(sample):
+            return "✓ board SN"
+        return "✗ not an SN: pattern does not match"
 
     def _validate(self):
         problems = []

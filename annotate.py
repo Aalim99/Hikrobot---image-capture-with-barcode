@@ -3,6 +3,9 @@
 
   green  SN read          amber  SN typed by the operator
   red    SN not read      blue   the panel code
+
+A board whose codes were read but none is an SN for the product shows the
+code with "NOT AN SN" (see board_tracker: the profile's SN rule is off).
 """
 import cv2
 import numpy as np
@@ -27,6 +30,17 @@ def _text(image, text, org, scale, colour, thickness):
     cv2.putText(image, text, (x, y), font, scale, (255, 255, 255), thickness, cv2.LINE_AA)
 
 
+def board_label(board) -> str:
+    """The text beside a board's number (plain ASCII: OpenCV's fonts have nothing else)."""
+    if board.sn:
+        return board.sn
+    if board.source == "conflict":
+        return "CONFLICT"
+    if board.rejected:
+        return f"{board.rejected[0][0]} - NOT AN SN"
+    return "NOT READ"
+
+
 def draw_scene(image_bgr, scene, max_dim: int = MAX_DIM):
     """A labeled copy of `image_bgr` (downscaled to max_dim)."""
     scale = min(1.0, max_dim / max(image_bgr.shape[:2]))
@@ -47,7 +61,7 @@ def draw_scene(image_bgr, scene, max_dim: int = MAX_DIM):
         cv2.circle(out, (cx, cy), int(18 * unit), colour, -1, cv2.LINE_AA)
         cv2.putText(out, str(board.number), (int(cx - 9 * unit * len(str(board.number))), int(cy + 8 * unit)),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.75 * unit, (255, 255, 255), thick, cv2.LINE_AA)
-        label = board.sn if board.sn else ("CONFLICT" if board.source == "conflict" else "NOT READ")
+        label = board_label(board)
         _text(out, label, (cx + 24 * unit, cy + 8 * unit), font_scale, colour, max(1, thick - 1))
 
     if scene.panel:

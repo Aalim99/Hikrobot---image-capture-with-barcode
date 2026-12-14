@@ -58,6 +58,9 @@ DIALOGS = {
     "settings, alerts tab": lambda tmp: _on_tab(SettingsDialog(None, {**config.DEFAULT_SETTINGS, "output_dir": str(tmp)}), 1),
     "profiles": lambda tmp: ProfileDialog(None, ProfileStore(
         [Profile(name="Board A"), Profile(name="Board B", panel_enabled=True)], "Board A", tmp / "profiles.json")),
+    "profiles, codes in view": lambda tmp: ProfileDialog(None, ProfileStore(
+        [Profile(name="Board A", board_code="2d")], "Board A", tmp / "profiles.json"),
+        codes=[(f"1234B56B7654321-0000{i:02d}-REV-A-LONG-SUFFIX", "DataMatrix") for i in range(12)]),
     "search": lambda tmp: SearchDialog(None, tmp, "1234"),
     "missing SNs": lambda tmp: MissingDialog(None, LOT),
     "type an SN": lambda tmp: ManualSnDialog(None, "Board 3", "Type or scan the SN of board 3", current="12349599",

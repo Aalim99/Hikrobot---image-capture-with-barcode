@@ -1,6 +1,9 @@
 import json
+import re
 
-from profiles import Profile, ProfileStore
+import pytest
+
+from profiles import Profile, ProfileStore, pattern_for
 
 
 def test_missing_file_creates_one_profile_and_takes_over_the_old_scan_area(tmp_path):
@@ -100,3 +103,34 @@ def test_outline_buffer_defaults_for_old_files_and_is_kept_in_range():
     assert Profile.from_dict({"outline_buffer": -1}).outline_buffer == 0.0
     assert Profile.from_dict({"outline_buffer": "wide"}).outline_buffer == 0.10
     assert Profile.from_dict({"outline_buffer": float("nan")}).outline_buffer == 0.10
+
+
+@pytest.mark.parametrize("code,pattern", [
+    ("12345678", r"^\d{8}$"),
+    ("1234B56B7654321-000008", r"^\d{4}[A-Z]\d{2}[A-Z]\d{7}-\d{6}$"),
+    ("PN1000001", r"^[A-Z]{2}\d{7}$"),
+    ("UPN-SAMPLE-0001", r"^[A-Z]{3}-[A-Z]{6}-\d{4}$"),
+    ("ab1", r"^[a-z]{2}\d$"),
+    ("A.B+C", r"^[A-Z]\.[A-Z]\+[A-Z]$"),
+    ("01234\x1d21AB", r"^\d{5}\x1d\d{2}[A-Z]{2}$"),     # GS1: the group separator stays exact
+    ("", ""),
+])
+def test_a_pattern_is_made_from_a_code_read_under_the_camera(code, pattern):
+    assert pattern_for(code) == pattern
+    if code:
+        assert re.search(pattern, code)
+
+
+def test_a_pattern_made_from_a_code_takes_its_siblings_but_not_other_shapes():
+    regex = re.compile(pattern_for("1234B56B7654321-000008"))
+    assert regex.search("1234T56T7654321-000123")          # same shape: another board of the product
+    assert not regex.search("1234B56B7654321-00008")         # one digit short
+    assert not regex.search("1234B56B7654321000008")         # no dash
+    assert not regex.search("x1234B56B7654321-000008")       # anchored at both ends
+    assert not regex.search("12349524")
+
+
+def test_the_sn_rule_in_words():
+    assert Profile().sn_rule() == r"1D barcode, pattern ^\d{8}$"
+    assert Profile(board_code="2d", sn_pattern="^[A-Z0-9]+$").sn_rule() == "2D code, pattern ^[A-Z0-9]+$"
+    assert Profile(sn_pattern="").sn_rule() == "1D barcode, no pattern"

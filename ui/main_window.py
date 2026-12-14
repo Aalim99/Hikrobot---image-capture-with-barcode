@@ -56,6 +56,7 @@ TICK_MS = 30
 HISTORY_LIMIT = 10
 REPORT_RETRY_MS = 20000   # rows waiting for a report that is open in Excel are retried this often
 STALE_FRAME_SECONDS = 3.0
+CODES_IN_VIEW_SECONDS = 10.0   # Profiles lists the codes read this recently (other types are read every few s)
 ALERT_BEEP_MS = 2500
 
 # engine status kind -> (pill text, pill colour, readout colour)
@@ -177,6 +178,7 @@ class MainWindow(QMainWindow):
 
         self._scene = Scene()
         self._geometry_samples = []
+        self._recent_codes = {}     # (text, symbology) -> when last read: "Codes in view" in Profiles
         self._editing = False
         self._dialog_open = False
         self._have_frame = False
@@ -596,11 +598,22 @@ class MainWindow(QMainWindow):
         first_problem = None
         for board in scene.boards[:24]:
             colour = board_colour(board)
-            text = board.sn or ("two SNs read - click" if board.source == "conflict" else "NOT READ - click to enter")
+            if board.sn:
+                text = board.sn
+            elif board.source == "conflict":
+                text = "two SNs read - click"
+            elif board.rejected:
+                text = f"{board.rejected[0][0]} - not an SN"
+            else:
+                text = "NOT READ - click to enter"
             tag = {"read": "", "manual": "typed", "none": "", "conflict": ""}[board.source]
             if board.issues:
                 tag = ", ".join(t for t in (tag, board_checks.issue_text(board.issues)) if t)
             button = QPushButton(f"{board.number:>2}   {text}" + (f"   ({tag})" if tag else ""))
+            if board.rejected and not board.sn:
+                button.setToolTip(f"Read on this board, but not an SN for this product ({self.profile.sn_rule()}).\n"
+                                  "Profiles -> Codes in view -> Use as SN sets the SN type and pattern from it.\n"
+                                  "Click to type the SN instead.")
             button.setFocusPolicy(Qt.NoFocus)
             button.setCursor(Qt.PointingHandCursor)
             button.setFont(mono(10, 700))
@@ -790,7 +803,7 @@ class MainWindow(QMainWindow):
     # ---------- the loop ----------
 
     def _refresh_scene(self, now, raw_detected=True, unreadable=False):
-        scene = self.tracker.scene(self.profile.panel_enabled, self.profile.expected_boards)
+        scene = self.tracker.scene(self.profile.panel_enabled, self.profile.expected_boards, self.profile.sn_rule())
         scene = with_buffer(scene, self.profile.outline_buffer)
         scene = board_checks.apply(scene, self.sn_list, self.profile.quality_ref, quality_on=True)
         self._scene = alerts.apply(scene, self.alert_modes)
@@ -812,6 +825,9 @@ class MainWindow(QMainWindow):
             self._geometry_samples = [board_geometry.measure(b.box, b.sn_code)
                                       for b in scan.boards if b.box is not None and b.sn_code is not None]
         self.view.set_overlays(scan.codes, result.unreadable_rect)
+        for det in scan.codes:
+            self._recent_codes[(det.text, det.symbology)] = now
+        self._codes_in_view(now)     # forgets the older ones: a shift's worth of codes is not kept
         self._refresh_scene(now, result.raw_detected,
                             unreadable=result.unreadable_rect is not None and not scan.codes)
         self.view.set_focus_text(self._focus_text())
@@ -1262,10 +1278,16 @@ class MainWindow(QMainWindow):
                 self._save_settings()
             self._profile_changed()
 
+    def _codes_in_view(self, now=None):
+        """The codes read in the last few seconds, as (text, symbology), for the Profiles dialog."""
+        now = time.monotonic() if now is None else now
+        self._recent_codes = {key: t for key, t in self._recent_codes.items() if now - t <= CODES_IN_VIEW_SECONDS}
+        return sorted(self._recent_codes)
+
     def _open_profiles(self):
         if self._editing or self._dialog_open:
             return
-        dialog = ProfileDialog(self, self.profiles)
+        dialog = ProfileDialog(self, self.profiles, codes=self._codes_in_view())
         if self._modal(dialog.exec):
             profiles, active = dialog.result_profiles()
             LOG.info("Profiles edited (%s); active: %s", ", ".join(p.name for p in profiles), active)

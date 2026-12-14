@@ -16,10 +16,12 @@ from barcode_scanner import Detection, formats_for, scan_frame
 from board_geometry import BoardBox
 from board_layout import BoardObs, PanelScan, build_scan, reading_order
 from board_rules import classify, is_2d
+import alerts
+import annotate
 from board_tracker import BoardTracker, with_buffer
 from frame import Frame
-from profiles import Profile
-from synthetic_boards import cut_scene, panel_scene, render_code
+from profiles import Profile, pattern_for
+from synthetic_boards import PCB, cut_scene, panel_scene, render_code
 
 SNS = [f"1234952{i}" for i in range(6)]
 PREVIEW = 1600
@@ -615,3 +617,108 @@ def test_buffer_changes_only_the_boxes_not_the_reads():
         border = 0.2 * min(raw.box.size)
         assert grown.box.size == pytest.approx((raw.box.size[0] + 2 * border, raw.box.size[1] + 2 * border))
     assert with_buffer(scene, 0) is scene
+
+
+
+# ---------- codes read, but none is an SN for the profile ----------
+
+DM = ["1234B56B7654321-000008", "1234T56T7654321-000009", "1234B56B7654321-000010"]
+NO_DASH = Profile(name="2D, no dash", board_code="2d", sn_pattern="^[A-Z0-9]+$", panel_enabled=False,
+                  background_tolerance=50)
+
+
+def dm_scene(codes, size=(2400, 900)):
+    """Small cut boards on a plain background, each with one DataMatrix label (the SN)."""
+    image = np.full((size[1], size[0], 3), 245, np.uint8)
+    for i, text in enumerate(codes):
+        cx, cy = int(size[0] * (i + 0.5) / len(codes)), size[1] // 2
+        cv2.rectangle(image, (cx - 300, cy - 180), (cx + 300, cy + 180), PCB, -1)
+        code = cv2.cvtColor(render_code(text, "DataMatrix", 6), cv2.COLOR_GRAY2BGR)
+        h, w = code.shape[:2]
+        image[cy - h // 2:cy - h // 2 + h, cx - w // 2:cx - w // 2 + w] = code
+    return image
+
+
+def track(image, profile, scans=3):
+    tracker, reader = BoardTracker(stable_reads=2), board_reader.BoardReader()
+    for now in range(scans):
+        tracker.update(float(now), _read(reader, image, profile, now=float(now)).scan)
+    return tracker
+
+
+def _boxed(*boards):
+    """A scan of boards with outlines: (center, sn or None, codes on the board)."""
+    obs = [BoardObs(center=c, box=BoardBox(c, (200, 400), 0), sn=sn, sn_candidates=(sn,) if sn else (),
+                    codes=tuple(codes)) for c, sn, codes in boards]
+    return PanelScan(boards=obs, codes=tuple(d for b in obs for d in b.codes))
+
+
+def test_a_2d_sn_the_pattern_does_not_take_is_named_on_the_board_not_just_not_read():
+    image = dm_scene(DM)
+    tracker = track(image, NO_DASH)
+    scene = tracker.scene(sn_rule=NO_DASH.sn_rule())
+    assert [b.sn for b in scene.boards] == [None] * 3
+    assert [b.rejected for b in scene.boards] == [((code, "DataMatrix"),) for code in DM]
+    assert scene.problems[0] == (f"Board 1: read {DM[0]} (DataMatrix), but it is not an SN for this product "
+                                 "(2D code, pattern ^[A-Z0-9]+$) - fix the SN type or pattern in Profiles, "
+                                 "or click to enter")
+    assert {alerts.kind_of(p) for p in scene.problems} == {"sn_not_read"}
+
+    # the pattern made from one of them reads every board
+    fixed = Profile(**{**NO_DASH.to_dict(), "sn_pattern": pattern_for(DM[0])})
+    scene = track(image, fixed).scene(sn_rule=fixed.sn_rule())
+    assert [b.sn for b in scene.boards] == DM and scene.complete
+    assert all(b.rejected == () for b in scene.boards)
+
+
+def test_a_code_must_be_read_steadily_before_it_is_named():
+    tracker = BoardTracker(stable_reads=2)
+    tracker.update(0.0, _boxed(((100, 300), None, [_det("1234B56B7654321-000008", "DataMatrix")])))
+    scene = tracker.scene()
+    assert scene.boards[0].rejected == () and scene.problems == ("Board 1: SN not read - click it to enter",)
+    tracker.update(0.1, _boxed(((100, 300), None, [_det("1234B56B7654321-000008", "DataMatrix")])))
+    assert tracker.scene().boards[0].rejected == (("1234B56B7654321-000008", "DataMatrix"),)
+
+
+def test_once_any_board_reads_its_sn_an_unread_board_is_just_not_read():
+    # the profile fits what is in view: board 2's SN label is unreadable, its part number is not the point
+    tracker = BoardTracker(stable_reads=1)
+    tracker.update(0.0, _boxed(((100, 300), "12349524", [_det("12349524"), _det("PN1000001")]),
+                               ((350, 300), None, [_det("PN1000001", center=(350, 300))])))
+    scene = tracker.scene(sn_rule="1D barcode, pattern ^\\d{8}$")
+    assert scene.boards[1].rejected == ()
+    assert scene.problems == ("Board 2: SN not read - click it to enter",)
+
+
+def test_two_codes_on_a_board_none_of_them_an_sn():
+    tracker = BoardTracker(stable_reads=1)
+    tracker.update(0.0, _boxed(((100, 300), None, [_det("12349524"), _det("PN1000001")])))
+    scene = tracker.scene(sn_rule="1D barcode, pattern ^\\d{10}$")
+    assert scene.boards[0].rejected == (("12349524", "Code128"), ("PN1000001", "Code128"))
+    assert scene.problems[0].startswith("Board 1: read 12349524 (Code128) / PN1000001 (Code128), "
+                                        "but none of them is an SN for this product (1D barcode, pattern ^\\d{10}$)")
+
+
+def test_a_named_code_follows_the_unread_alert_mode_and_the_typed_sn():
+    tracker = BoardTracker(stable_reads=1)
+    tracker.update(0.0, _boxed(((100, 300), None, [_det("1234B56B7654321-000008", "DataMatrix")])))
+    scene = alerts.apply(tracker.scene(sn_rule="x"), {"sn_not_read": alerts.IGNORE})
+    assert scene.problems == () and "1234B56B7654321-000008" in scene.ignored[0]
+    assert not scene.boards[0].needs_operator
+
+    tracker.set_manual(tracker.track_at((100, 300)), "TYPED-1")
+    scene = tracker.scene(sn_rule="x")
+    assert scene.complete and scene.boards[0].source == "manual" and scene.boards[0].rejected == ()
+
+
+def test_labels_on_the_picture_and_the_live_view_name_the_code():
+    from ui.video_view import board_text
+    tracker = BoardTracker(stable_reads=1)
+    tracker.update(0.0, _boxed(((100, 300), None, [_det("1234B56B7654321-000008", "DataMatrix")]),
+                               ((350, 300), None, [])))
+    named, unread = tracker.scene().boards
+    assert annotate.board_label(named) == "1234B56B7654321-000008 - NOT AN SN"
+    assert board_text(named) == "1234B56B7654321-000008 · NOT AN SN - click"
+    assert annotate.board_label(unread) == "NOT READ" and board_text(unread) == "NOT READ - click"
+    picture = annotate.draw_scene(np.full((600, 800, 3), 245, np.uint8), tracker.scene())
+    assert picture.shape == (600, 800, 3)
