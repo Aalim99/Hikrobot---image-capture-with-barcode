@@ -651,7 +651,7 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
-The suite (547 tests) needs no hardware and no display, and runs on Windows on every
+The suite (546 tests) needs no hardware and no display, and runs on Windows on every
 push (GitHub Actions, before the .exe is built). Board finding, numbering, rules,
 tracking, the capture logic and saving run on synthetic boards drawn by
 `synthetic_boards.py`; the window is driven end to end with a stage camera. The Hikrobot

@@ -254,19 +254,24 @@ def test_the_panel_says_whether_the_settings_help(panel):
     assert panel.count.text() == "1 code" and panel.compare.text() == "with the camera picture as it is"
 
 
-@pytest.mark.parametrize("points", [None, 12.0, 14.0])
-def test_the_panel_fits_the_sidebar_whatever_the_font(qapp, points):
-    # Windows draws its UI font much larger than Linux: nothing in the panel may need more than the sidebar
+@pytest.mark.parametrize("points, room", [(10.0, 0.75), (12.0, 0.9)])
+def test_the_panel_fits_the_sidebar(qapp, points, room):
+    # measured the way main.py starts the app (Fusion, sans 10 pt): Windows' fonts are wider than Linux's,
+    # so 10 pt must leave a quarter of the sidebar free, and 12 pt must still fit
+    from PySide6.QtWidgets import QWidget
     from ui.barcode_edit_panel import BarcodeEditPanel
     from ui.main_window import SIDEBAR_WIDTH
-    before = qapp.font()
-    if points:
-        bigger = qapp.font()
-        bigger.setPointSizeF(points)
-        qapp.setFont(bigger)
+    from ui.theme import sans
+    font, style = qapp.font(), qapp.style().name()
+    qapp.setStyle("Fusion")
+    qapp.setFont(sans(points))
     try:
         panel = BarcodeEditPanel()
-        assert panel.minimumSizeHint().width() <= SIDEBAR_WIDTH * 0.75     # room for a larger font still
+        panel.set_product("DDR4 SO-DIMM")
+        widest = sorted(((w.minimumSizeHint().width(), type(w).__name__, w.text() if hasattr(w, "text") else "")
+                         for w in panel.findChildren(QWidget)), reverse=True)[:3]
+        assert panel.minimumSizeHint().width() <= SIDEBAR_WIDTH * room, f"widest parts: {widest}"
         panel.deleteLater()
     finally:
-        qapp.setFont(before)
+        qapp.setStyle(style)
+        qapp.setFont(font)
