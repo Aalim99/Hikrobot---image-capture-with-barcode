@@ -254,10 +254,11 @@ def test_the_panel_says_whether_the_settings_help(panel):
     assert panel.count.text() == "1 code" and panel.compare.text() == "with the camera picture as it is"
 
 
-@pytest.mark.parametrize("points, room", [(10.0, 0.75), (12.0, 0.9)])
+@pytest.mark.parametrize("points, room", [(10.0, 0.85), (12.0, 1.0)])
 def test_the_panel_fits_the_sidebar(qapp, points, room):
-    # measured the way main.py starts the app (Fusion, sans 10 pt): Windows' fonts are wider than Linux's,
-    # so 10 pt must leave a quarter of the sidebar free, and 12 pt must still fit
+    # measured the way main.py starts the app (Fusion, sans 10 pt). On the Windows CI runner the offscreen
+    # platform has no fonts and draws every letter as a square as wide as the font is high, about twice
+    # Segoe UI: the panel must fit the sidebar even then, and with a 12 pt font too
     from PySide6.QtWidgets import QWidget
     from ui.barcode_edit_panel import BarcodeEditPanel
     from ui.main_window import SIDEBAR_WIDTH
