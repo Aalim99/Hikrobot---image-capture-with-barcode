@@ -1,4 +1,4 @@
-"""`main.py --self-test` (or `BarcodeCapture.exe --self-test`): check that this
+"""`main.py --self-test` (or `ProjectSandwich.exe --self-test`): check that this
 installation works, without a camera and without showing a window.
 
 It reads synthetic boards (joined in a panel, and cut on a table), saves a
@@ -193,11 +193,11 @@ def _sdk():
 
 def run(report_path=None) -> int:
     import app_log
-    from version import __version__
+    from version import APP_NAME, __version__
 
     log = app_log.get("selftest")
     checks = _Checks(log)
-    log.info("Self-test of Barcode Image Capture %s", __version__)
+    log.info("Self-test of %s %s", APP_NAME, __version__)
     # a file Windows still holds open must not turn a passed test into a crash
     with tempfile.TemporaryDirectory(prefix="barcode_selftest_", ignore_cleanup_errors=True) as tmp:
         checks.run("imports", _imports)
@@ -209,7 +209,7 @@ def run(report_path=None) -> int:
         checks.run("Hikrobot SDK (info)", _sdk)
 
     verdict = "ALL PASSED" if not checks.failed else f"{checks.failed} FAILED"
-    text = "\n".join([f"Barcode Image Capture {__version__} self-test: {verdict}", *checks.lines]) + "\n"
+    text = "\n".join([f"{APP_NAME} {__version__} self-test: {verdict}", *checks.lines]) + "\n"
     log.info("Self-test result: %s", verdict)
     if report_path:
         Path(report_path).write_text(text, encoding="utf-8")

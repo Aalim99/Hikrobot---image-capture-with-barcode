@@ -1,4 +1,4 @@
-"""Settings load/save for the barcode capture app, backed by settings.json.
+"""Settings load/save for Project Sandwich, backed by settings.json.
 
 The file is written whole and then swapped in, so a crash or power cut while
 saving leaves the old file. One that cannot be read anyway is kept as

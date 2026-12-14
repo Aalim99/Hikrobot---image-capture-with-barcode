@@ -3,9 +3,9 @@ Windows .exe built by PyInstaller.
 
 app_dir()       settings.json, profiles.json, sn_lists/, logs/ and an
                 optional MvImport/ folder live here: the project folder when
-                run from source, the folder holding BarcodeCapture.exe when
+                run from source, the folder holding ProjectSandwich.exe when
                 frozen (so unzip the exe somewhere writable, e.g.
-                C:\\BarcodeCapture, not Program Files).
+                C:\\ProjectSandwich, not Program Files).
 resource_dir()  files shipped inside the app (assets/): the project folder,
                 or PyInstaller's unpack folder when frozen.
 """

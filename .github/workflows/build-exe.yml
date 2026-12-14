@@ -1,5 +1,5 @@
 # Builds the Windows app on every push: runs the whole test suite on Windows,
-# builds BarcodeCapture.exe with PyInstaller, runs its self-test, and uploads
+# builds ProjectSandwich.exe with PyInstaller, runs its self-test, and uploads
 # the folder as an artifact (Actions > this run > Artifacts) to unzip on the
 # production PC. The Hikrobot MVS SDK is not in it: install MVS on that PC.
 name: Build Windows exe
@@ -50,15 +50,15 @@ jobs:
           }
 
       - name: Build
-        run: pyinstaller --noconfirm --clean barcode_capture.spec
+        run: pyinstaller --noconfirm --clean project_sandwich.spec
 
       - name: Self-test the exe
         run: |
           $report = Join-Path $PWD "dist\self-test.txt"
-          $run = Start-Process -FilePath "dist\BarcodeCapture\BarcodeCapture.exe" `
+          $run = Start-Process -FilePath "dist\ProjectSandwich\ProjectSandwich.exe" `
                  -ArgumentList "--self-test", "--report", "`"$report`"" -Wait -PassThru
           if (Test-Path $report) { Get-Content $report } else { Write-Output "::error title=self-test::no report written" }
-          Remove-Item -Recurse -Force "dist\BarcodeCapture\logs" -ErrorAction SilentlyContinue
+          Remove-Item -Recurse -Force "dist\ProjectSandwich\logs" -ErrorAction SilentlyContinue
           if ($run.ExitCode -ne 0) {
             if (Test-Path $report) {
               Select-String -Path $report -Pattern '^FAIL ' | ForEach-Object { Write-Output "::error title=self-test::$($_.Line)" }
@@ -70,11 +70,11 @@ jobs:
         run: |
           $version = (Select-String -Path version.py -Pattern '__version__ = "(.+)"').Matches[0].Groups[1].Value
           "VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          Copy-Item README.md "dist\BarcodeCapture\README.md"
+          Copy-Item README.md "dist\ProjectSandwich\README.md"
 
       - uses: actions/upload-artifact@v6
         with:
-          name: BarcodeCapture-${{ env.VERSION }}-windows
-          path: dist/BarcodeCapture
+          name: ProjectSandwich-${{ env.VERSION }}-windows
+          path: dist/ProjectSandwich
           retention-days: 30
           if-no-files-found: error

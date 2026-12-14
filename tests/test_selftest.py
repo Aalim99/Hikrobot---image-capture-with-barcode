@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 
 import selftest
+from version import __version__
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -13,7 +14,7 @@ def test_the_self_test_passes_here_and_writes_its_report(tmp_path):
     report = tmp_path / "report.txt"
     assert selftest.run(report) == 0
     lines = report.read_text(encoding="utf-8").splitlines()
-    assert lines[0].endswith("self-test: ALL PASSED")
+    assert lines[0] == f"Project Sandwich {__version__} self-test: ALL PASSED"
     assert [line.split(":")[0] for line in lines[1:]] == [
         "PASS  imports", "PASS  barcode decoder", "PASS  panel of boards", "PASS  cut boards + saving + report + search",
         "PASS  SN list from Excel", "PASS  window", "PASS  Hikrobot SDK (info)"]

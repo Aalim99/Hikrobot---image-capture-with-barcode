@@ -1,5 +1,5 @@
 @echo off
-REM Builds the Windows app: dist\BarcodeCapture\BarcodeCapture.exe
+REM Builds the Windows app: dist\ProjectSandwich\ProjectSandwich.exe
 REM Needs Python 3.10 or newer on PATH (python.org installer, "Add to PATH").
 REM A separate .build-venv keeps the build clean of whatever else is installed.
 cd /d "%~dp0"
@@ -14,13 +14,13 @@ pip install -r requirements.txt pyinstaller==6.22.2 || goto :error
 
 echo.
 echo Building...
-pyinstaller --noconfirm --clean barcode_capture.spec || goto :error
+pyinstaller --noconfirm --clean project_sandwich.spec || goto :error
 
 echo.
 echo Checking the build (self-test, about 10 seconds)...
-start "" /wait dist\BarcodeCapture\BarcodeCapture.exe --self-test --report "%CD%\dist\self-test.txt"
+start "" /wait dist\ProjectSandwich\ProjectSandwich.exe --self-test --report "%CD%\dist\self-test.txt"
 set RESULT=%ERRORLEVEL%
-if exist dist\BarcodeCapture\logs rmdir /s /q dist\BarcodeCapture\logs
+if exist dist\ProjectSandwich\logs rmdir /s /q dist\ProjectSandwich\logs
 type dist\self-test.txt
 if not "%RESULT%"=="0" (
     echo SELF-TEST FAILED - see above.
@@ -28,8 +28,8 @@ if not "%RESULT%"=="0" (
 )
 
 echo.
-echo Done. Copy the whole folder  dist\BarcodeCapture  to the production PC,
-echo for example to C:\BarcodeCapture, install Hikrobot MVS there, and run BarcodeCapture.exe.
+echo Done. Copy the whole folder  dist\ProjectSandwich  to the production PC,
+echo for example to C:\ProjectSandwich, install Hikrobot MVS there, and run ProjectSandwich.exe.
 pause
 exit /b 0
 

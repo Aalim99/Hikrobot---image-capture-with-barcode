@@ -1,4 +1,4 @@
-"""Entry point for the barcode image capture app.
+"""Entry point for Project Sandwich, the barcode image capture app.
 
 Starts the window even when no camera is attached, so the app can be set up
 before the hardware is connected. Run with --demo to drive the whole workflow
@@ -28,7 +28,7 @@ def _check_dependencies():
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Hikrobot barcode image capture")
+    parser = argparse.ArgumentParser(description="Project Sandwich: Hikrobot barcode image capture")
     parser.add_argument("--demo", nargs="?", const="panel", choices=("panel", "cut", "single"),
                         help="run with a synthetic camera, no hardware needed: 'panel' (default) = boards "
                              "joined in a panel with a panel code, 'cut' = boards cut and scattered, "
@@ -42,12 +42,12 @@ def main():
 
     import app_log
     from app_paths import app_dir, frozen
-    from version import __version__
+    from version import APP_NAME, __version__
 
     log_path = app_log.setup(app_dir() / "logs")
     app_log.install_hooks()
     log = app_log.get("app")
-    log.info("Barcode Image Capture %s starting (%s, Python %s, %s) in %s; log: %s", __version__,
+    log.info("%s %s starting (%s, Python %s, %s) in %s; log: %s", APP_NAME, __version__,
              "exe" if frozen() else "source", platform.python_version(), platform.platform(), app_dir(), log_path)
 
     if args.self_test:

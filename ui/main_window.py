@@ -50,7 +50,7 @@ from ui.sn_list_dialog import MissingDialog
 from ui.theme import C, mono, pill_style, sans
 from ui.video_view import VideoView, board_colour
 from ui.workers import SaveSignals, SceneSaveTask, VisionWorker
-from version import __version__
+from version import APP_NAME, __version__
 
 LOG = app_log.get("window")
 
@@ -159,7 +159,7 @@ def _beep():
 class MainWindow(QMainWindow):
     def __init__(self, camera, settings, demo=False, profiles=None):
         super().__init__()
-        self.setWindowTitle(f"Barcode Image Capture {__version__}")
+        self.setWindowTitle(f"{APP_NAME} {__version__}")
         self.resize(1440, 900)
         self.setMinimumSize(1180, 740)
 
@@ -282,7 +282,7 @@ class MainWindow(QMainWindow):
 
         titles = QVBoxLayout()
         titles.setSpacing(0)
-        title = QLabel("BARCODE CAPTURE")
+        title = QLabel(APP_NAME.upper())
         title.setObjectName("title")
         subtitle = QLabel("DEMO MODE · synthetic camera" if self.demo
                           else "every board numbered and saved under its serial number")

@@ -206,6 +206,14 @@ def test_stylesheet_has_no_parse_errors(qapp):
     assert [m for m in messages if "stylesheet" in m.lower() or "parse" in m.lower()] == []
 
 
+
+def test_the_window_carries_the_apps_name_and_version(panel_rig):
+    from PySide6.QtWidgets import QLabel
+    from version import __version__
+    assert panel_rig.win.windowTitle() == f"Project Sandwich {__version__}"
+    assert "PROJECT SANDWICH" in [label.text() for label in panel_rig.win.findChildren(QLabel)]
+
+
 # ---------- panel mode ----------
 
 def test_panel_is_saved_under_its_code_with_a_numbered_folder_per_board(panel_rig):

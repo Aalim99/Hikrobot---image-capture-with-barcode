@@ -31,13 +31,13 @@ def test_from_source_files_live_in_the_project_folder():
 
 
 def test_as_an_exe_files_live_next_to_the_exe(monkeypatch, tmp_path):
-    exe = tmp_path / "BarcodeCapture" / "BarcodeCapture.exe"
+    exe = tmp_path / "ProjectSandwich" / "ProjectSandwich.exe"
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     monkeypatch.setattr(sys, "executable", str(exe))
-    monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path / "BarcodeCapture" / "_internal"), raising=False)
+    monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path / "ProjectSandwich" / "_internal"), raising=False)
     assert app_paths.frozen()
     assert app_paths.app_dir() == exe.parent
-    assert app_paths.resource_dir() == tmp_path / "BarcodeCapture" / "_internal"
+    assert app_paths.resource_dir() == tmp_path / "ProjectSandwich" / "_internal"
 
 
 def test_events_go_to_the_log_file(log_dir):

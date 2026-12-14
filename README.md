@@ -1,4 +1,7 @@
-# Barcode Image Capture (Hikrobot USB3 cameras)
+# Project Sandwich (Hikrobot USB3 cameras)
+
+*Called Barcode Image Capture (`BarcodeCapture.exe`) up to 1.7.0; see
+[Updating](#updating) to move an existing installation across.*
 
 Photographs boards with a Hikrobot USB3 Vision camera (tested with the
 **MV-CH250-90VC**, 5120 x 5120, ~26 MP) and saves every board under its own
@@ -23,8 +26,10 @@ serial number. A whole panel or a batch of cut boards is handled at once:
 - writes a daily **capture report** (CSV for Excel) and **finds any SN** again (Ctrl+F),
 - keeps an **error/event log**, and comes as a ready-made **Windows .exe**.
 
-> **Ringkas (BM):** Guna **BarcodeCapture.exe** (lihat [Install the .exe](#install-the-exe-no-python)):
-> pasang MVS Hikrobot -> unzip ke `C:\BarcodeCapture` -> jalankan `BarcodeCapture.exe`.
+> **Ringkas (BM):** Guna **ProjectSandwich.exe** (lihat [Install the .exe](#install-the-exe-no-python)):
+> pasang MVS Hikrobot -> unzip ke `C:\ProjectSandwich` -> jalankan `ProjectSandwich.exe`.
+> Dulu nama dia BarcodeCapture: salin `settings.json`, `profiles.json`, folder `sn_lists`
+> (dan `MvImport` kalau ada) dari `C:\BarcodeCapture` ke folder baru. Gambar tak perlu dipindah.
 > Atau dari kod: `pip install -r requirements.txt` -> `python list_cameras.py --grab` -> `python main.py`.
 > Pilih **produk** di atas (Profiles… untuk peraturan SN dan panel ON/OFF), letak board,
 > tekan **START**. Setiap board dibaca, dinombor 1, 2, 3… dari atas kiri, dan disimpan:
@@ -70,36 +75,42 @@ serial number. A whole panel or a batch of cut boards is handled at once:
 ## Install the .exe (no Python)
 
 Every push to GitHub builds the Windows app automatically: the whole test suite runs
-on Windows, `BarcodeCapture.exe` is built, and the built exe must pass its own
+on Windows, `ProjectSandwich.exe` is built, and the built exe must pass its own
 self-test before it is published.
 
 1. **Download**: on GitHub, open **Actions → Build Windows exe**, click the newest run
-   with a green tick, and under **Artifacts** download `BarcodeCapture-<version>-windows`
+   with a green tick, and under **Artifacts** download `ProjectSandwich-<version>-windows`
    (a zip; you must be signed in to GitHub; kept for 30 days).
 2. **Install Hikrobot MVS** on that PC (the camera's own software; see Requirements).
    It is not inside the zip.
-3. **Unzip to a folder you can write to**, e.g. `C:\BarcodeCapture`, not
+3. **Unzip to a folder you can write to**, e.g. `C:\ProjectSandwich`, not
    `C:\Program Files`. The app keeps `settings.json`, `profiles.json`, `sn_lists\` and
    `logs\` next to the exe.
-4. Run **BarcodeCapture.exe**. The exe is not signed, so Windows may show "Windows
+4. Run **ProjectSandwich.exe**. The exe is not signed, so Windows may show "Windows
    protected your PC": click **More info → Run anyway**.
 
 Check an installation without the camera (the exe has no console window, so the result
 goes to a file):
 
 ```
-BarcodeCapture.exe --self-test --report self-test.txt
+ProjectSandwich.exe --self-test --report self-test.txt
 ```
 
 `self-test.txt` lists each check with PASS/FAIL: decoder, a synthetic panel and cut
 boards (lying at up to 60 degrees) through saving, the report and search, an Excel SN
 list, the window, and whether MVS is installed (reported, not required).
 
-**Updating**: unzip the new version into a new folder, copy `settings.json`,
-`profiles.json` and the `sn_lists` folder across from the old one, and run the new exe.
+### Updating
+
+Unzip the new version into a new folder, copy `settings.json`, `profiles.json`, the
+`sn_lists` folder and `MvImport` (if you have one) across from the old one, and run the
+new exe. Up to 1.7.0 the app was called **BarcodeCapture** (`C:\BarcodeCapture\BarcodeCapture.exe`):
+copy those files from that folder into `C:\ProjectSandwich` the same way. The pictures
+stay where they are (Settings → output folder, by default `Barcode_Captures` in your user
+folder), so the report and search keep finding the old captures.
 
 **Building it yourself** on a Windows PC with 64-bit Python 3.10+: run
-`build_exe.bat`. It makes its own `.build-venv`, builds `dist\BarcodeCapture\` and runs
+`build_exe.bat`. It makes its own `.build-venv`, builds `dist\ProjectSandwich\` and runs
 the self-test on the result. The Hikrobot SDK is never put inside the exe: it is loaded
 from the MVS installation when the app starts.
 
@@ -133,7 +144,7 @@ Each step prints `[OK]` or `[FAIL]` with the reason, so you know exactly what to
 The app finds MVS's Python wrapper (`MvImport`) automatically in
 `C:\Program Files (x86)\MVS\Development\Samples\Python\MvImport`. If yours is
 elsewhere, set the `HIKROBOT_MVIMPORT_DIR` environment variable to that folder, or
-copy the `MvImport` folder next to `main.py` or `BarcodeCapture.exe` (it is git-ignored on purpose).
+copy the `MvImport` folder next to `main.py` or `ProjectSandwich.exe` (it is git-ignored on purpose).
 
 **Close MVS itself before starting this app**: only one program can hold the camera.
 
@@ -145,7 +156,7 @@ python main.py --demo cut       six cut boards on a white table; every second ba
 python main.py --demo single    one item at a time
 ```
 
-The exe takes the same option: `BarcodeCapture.exe --demo panel`. Demo mode uses
+The exe takes the same option: `ProjectSandwich.exe --demo panel`. Demo mode uses
 synthetic boards and its own `profiles_demo.json`, so it never touches your real
 product profiles.
 
@@ -232,7 +243,7 @@ scan and missed in the next is not lost.
 ## Using the app
 
 ```
-python main.py          (or double-click run.bat, or BarcodeCapture.exe)
+python main.py          (or double-click run.bat, or ProjectSandwich.exe)
 ```
 
 | Control | What it does |
@@ -641,7 +652,7 @@ anyway**; or take the boards away and put them back. If `profiles.json` or
 `logs\app.log` says why.
 
 **The .exe does not start, or closes at once**: look in `logs\app.log` next to the exe,
-run `BarcodeCapture.exe --self-test --report self-test.txt`, and make sure the folder is
+run `ProjectSandwich.exe --self-test --report self-test.txt`, and make sure the folder is
 writable (not under `C:\Program Files`).
 
 ## Tests
@@ -651,7 +662,7 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
-The suite (546 tests) needs no hardware and no display, and runs on Windows on every
+The suite (550 tests) needs no hardware and no display, and runs on Windows on every
 push (GitHub Actions, before the .exe is built). Board finding, numbering, rules,
 tracking, the capture logic and saving run on synthetic boards drawn by
 `synthetic_boards.py`; the window is driven end to end with a stage camera. The Hikrobot
