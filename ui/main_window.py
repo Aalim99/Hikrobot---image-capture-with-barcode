@@ -1502,7 +1502,7 @@ class MainWindow(QMainWindow):
                 self.feed.set_picture(look)
 
     def _original_held(self, held):
-        """'Hold to see the original': the camera's picture as the ..._original file keeps it."""
+        """'Hold: original': the camera's picture as the ..._original file keeps it."""
         if self._edit_kind == "picture":
             self._holding_original = held
             self.feed.set_picture(picture_mod.PictureLook() if held else self._picture_trial)

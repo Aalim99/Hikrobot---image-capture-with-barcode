@@ -47,7 +47,7 @@ serial number. A whole panel or a batch of cut boards is handled at once:
 > biasa; tekan lagi = CANCEL). Default ON. Gambar nak lebih tajam/jelas? **Picture edit (F4)**
 > (butang bawah kanan): Sharpen, Noise reduction, Local contrast, Brightness, Contrast, Gamma,
 > Colour; live view tunjuk gambar sebiji macam yang akan disimpan (zoom untuk tengok pixel
-> sebenar, tahan *Hold to see the original* untuk banding). **Done** = simpan untuk semua
+> sebenar, tahan *Hold: original* untuk banding dengan gambar asal). **Done** = simpan untuk semua
 > produk. Bila ada setting ON, gambar asal kamera juga disimpan sebagai `…_original`.
 > Fokus, lampu dan exposure tetap paling penting. **Settings → tab Alerts**:
 > setiap alert (contoh *Image blurred*) boleh pilih **Hold + alert** (tahan, banner
@@ -311,7 +311,7 @@ lighting +45 ms (about 90 ms without settings, 165 ms with all of them).
 **Picture edit** (F4, or the button at the bottom right) sets how the **saved pictures**
 are made sharper and clearer. While it is on, the live view shows the picture **exactly as
 it will be saved**: zoom in on a label or a solder joint (mouse wheel) to judge it at the
-real pixels, and hold **Hold to see the original** to compare with the camera's picture.
+real pixels, and hold **Hold: original** to see the camera's own picture.
 Nothing is read or captured meanwhile, so the picture has no outlines over it.
 
 ![Picture edit: a soft, grainy label zoomed to 400 %, with light noise reduction and sharpen 1.0](docs/picture-edit.png)
@@ -666,7 +666,7 @@ not be read, in the 26 MP camera picture it was.
 **The saved pictures look soft or grainy**: first focus, light and exposure (see
 *Getting a clear picture*); then **Picture edit** (F4): *Noise reduction* Light for
 grain, *Sharpen* 0.5-1.0 for soft edges, *Local contrast* 1-2 for faint print. Zoom in
-on a label and hold **Hold to see the original** to compare. Bright halos along edges
+on a label and hold **Hold: original**. Bright halos along edges
 mean too much *Sharpen* or too big a radius.
 
 **Codes on a noisy, pale, glossy or dark label are not read** (the camera is already as
@@ -773,7 +773,7 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
-The suite (600 tests) needs no hardware and no display, and runs on Windows on every
+The suite (602 tests) needs no hardware and no display, and runs on Windows on every
 push (GitHub Actions, before the .exe is built). Board finding, numbering, rules,
 tracking, the capture logic and saving run on synthetic boards drawn by
 `synthetic_boards.py`; the window is driven end to end with a stage camera. The Hikrobot

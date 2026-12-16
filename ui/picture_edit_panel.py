@@ -2,8 +2,8 @@
 and clearer (picture.py), shown in the sidebar while Picture edit is on (F4).
 
 Every change is sent at once (lookChanged), so the live view, which shows
-the picture the way it will be saved, follows the sliders. Holding "Hold to
-see the original" shows the camera's picture for comparison (originalHeld).
+the picture the way it will be saved, follows the sliders. Holding "Hold:
+original" shows the camera's picture for comparison (originalHeld).
 """
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
@@ -61,7 +61,7 @@ def _hint(text):
 
 class PictureEditPanel(QFrame):
     lookChanged = Signal(object)      # picture.PictureLook
-    originalHeld = Signal(bool)       # True while "Hold to see the original" is held down
+    originalHeld = Signal(bool)       # True while "Hold: original" is held down
     done = Signal()
     cancelled = Signal()
 
@@ -106,15 +106,16 @@ class PictureEditPanel(QFrame):
         self.reset_btn.clicked.connect(lambda: self.set_look(PictureLook(), emit=True))
         layout.addWidget(self.reset_btn)
 
-        self.original_btn = QPushButton("Hold to see the original")
-        self.original_btn.setToolTip("While held down, the live view shows the camera's picture without these settings")
+        self.original_btn = QPushButton("Hold: original")
+        self.original_btn.setToolTip("While held down, the live view shows the camera's own picture, without these settings "
+                                    "(as the ..._original file keeps it)")
         self.original_btn.pressed.connect(lambda: self.originalHeld.emit(True))
         self.original_btn.released.connect(lambda: self.originalHeld.emit(False))
         layout.addWidget(self.original_btn)
 
         layout.addSpacing(4)
         buttons = QHBoxLayout()
-        self.done_btn = QPushButton("✓  Done")
+        self.done_btn = QPushButton("✓ Done")
         self.done_btn.setProperty("variant", "primary")
         self.done_btn.setToolTip("Save these settings for every capture from now on (F4)")
         self.done_btn.clicked.connect(self.done.emit)
