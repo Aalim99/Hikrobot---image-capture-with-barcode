@@ -285,8 +285,9 @@ def test_the_live_feed_takes_the_picture_settings():
 
 # ---------- the panel ----------
 
+@pytest.mark.parametrize("sides", [False, True], ids=["top only", "top and bottom"])
 @pytest.mark.parametrize("points, room", [(10.0, 0.85), (12.0, 1.0)])
-def test_the_panel_fits_the_sidebar(points, room):
+def test_the_panel_fits_the_sidebar(points, room, sides):
     # as in test_barcode_edit: on the Windows CI runner the offscreen platform has no fonts and draws every
     # letter as a square as wide as the font is high, about twice Segoe UI; the panel must fit even then
     from PySide6.QtWidgets import QApplication, QWidget
@@ -300,6 +301,7 @@ def test_the_panel_fits_the_sidebar(points, room):
     app.setFont(sans(points))
     try:
         panel = PictureEditPanel()
+        panel.set_sides(sides, "bottom")
         widest = sorted(((w.minimumSizeHint().width(), type(w).__name__, w.text() if hasattr(w, "text") else "")
                          for w in panel.findChildren(QWidget)), reverse=True)[:3]
         assert panel.minimumSizeHint().width() <= SIDEBAR_WIDTH * room, f"widest parts: {widest}"
@@ -307,3 +309,22 @@ def test_the_panel_fits_the_sidebar(points, room):
     finally:
         app.setStyle(style)
         app.setFont(font)
+
+
+def test_top_and_bottom_show_only_for_a_product_with_the_bottom_and_say_which_is_edited():
+    from PySide6.QtWidgets import QApplication
+    from ui.picture_edit_panel import PictureEditPanel
+    QApplication.instance() or QApplication([])
+    panel = PictureEditPanel()
+    chosen = []
+    panel.sideChosen.connect(chosen.append)
+    assert panel.sides.isHidden() and "One setting for every product" in panel.about.text()
+    panel.set_sides(True)
+    assert not panel.sides.isHidden() and panel.side == "top" and panel.side_btns["top"].isChecked()
+    assert "Each camera has its own settings" in panel.about.text() and "…_original" in panel.about.text()
+    panel.side_btns["bottom"].click()
+    assert chosen == ["bottom"] and panel.side == "bottom" and "…_bottom_original" in panel.about.text()
+    panel.side_btns["bottom"].click()                                   # already chosen: nothing new
+    panel.show_side("top")                                              # the window chose it: not sent back
+    assert chosen == ["bottom"] and panel.side_btns["top"].isChecked()
+    panel.deleteLater()

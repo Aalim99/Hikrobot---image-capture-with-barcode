@@ -224,7 +224,8 @@ class MainWindow(QMainWindow):
         self._edit_look = None      # Barcode edit: the barcode image settings being tried
         self._edit_kind = None      # None, "barcode" (Barcode edit, F3) or "picture" (Picture edit, F4)
         self.picture_look = picture_mod.PictureLook.from_dict(settings.get("picture"))   # for the saved pictures
-        self._picture_trial = None  # Picture edit: the settings being tried
+        self._picture_trial = None  # Picture edit: the settings being tried, {"top": look, "bottom": look}
+        self._picture_side = "top"  # whose settings the sliders show
         self._holding_original = False
         self._dialog_open = False
         self._have_frame = False
@@ -339,6 +340,7 @@ class MainWindow(QMainWindow):
         self.picture_panel.originalHeld.connect(self._original_held)
         self.picture_panel.done.connect(lambda: self._finish_picture_edit(True))
         self.picture_panel.cancelled.connect(lambda: self._finish_picture_edit(False))
+        self.picture_panel.sideChosen.connect(self._picture_side_chosen)
         picture_scroll = QScrollArea()
         picture_scroll.setObjectName("sidelist")
         picture_scroll.setWidgetResizable(True)
@@ -783,13 +785,17 @@ class MainWindow(QMainWindow):
             self.picture_btn.setText("✓  Done   (F4)")
             _set_variant(self.picture_btn, "editing")
         else:
-            on = self.picture_look.active
+            on = self.picture_look.active or (self.wants_bottom and self.bottom_look.active)
             self.picture_btn.setText("Picture edit: ON   (F4)" if on else "Picture edit   (F4)")
             _set_variant(self.picture_btn, "primary" if on else None)
+        bottom = self.bottom_look
         self.picture_btn.setToolTip(
             "Sharpen, noise reduction, local contrast… for the saved pictures"
             + (f"\nNow: {self.picture_look.summary()} (the camera's picture is kept too, as …_original)"
-               if self.picture_look.active else "\nNow: the pictures are saved as the camera takes them"))
+               if self.picture_look.active else "\nNow: the pictures are saved as the camera takes them")
+            + ("" if not self.wants_bottom else
+               f"\nBottom camera: {bottom.summary()} (kept too, as …_bottom_original)" if bottom.active
+               else "\nBottom camera: saved as the camera takes them"))
         self.picture_btn.setEnabled(not barcode)
         self.clear_btn.setEnabled(self.view.working_roi is not None)
 
@@ -1458,6 +1464,8 @@ class MainWindow(QMainWindow):
     def _on_swapped(self, bottom_big):
         self._on_zoom(self.stage.big.zoom)
         LOG.info("Live view: the %s camera is big", "bottom" if bottom_big else "top")
+        if self._edit_kind == "picture":          # Picture edit follows the camera made big
+            self._picture_side_chosen("bottom" if bottom_big else "top")
 
     # ---------- the bottom camera ----------
 
@@ -1718,42 +1726,67 @@ class MainWindow(QMainWindow):
         showing the picture as it will be saved. Nothing is read or captured
         meanwhile, so the picture is clear of outlines."""
         self._edit_kind = "picture"
-        self.stage.set_bottom_big(False)
         self._update_pause()
         self._set_reading(False, time.monotonic())
-        self._picture_trial = self.picture_look
+        self._picture_trial = {"top": self.picture_look, "bottom": self.bottom_look}
         self._holding_original = False
-        self.picture_panel.set_look(self.picture_look)
+        dual = self.stage.dual
+        self._picture_side = "bottom" if dual and self.stage.bottom_big else "top"
+        self.picture_panel.set_sides(dual, self._picture_side)
+        self.picture_panel.set_look(self._picture_trial[self._picture_side])
         self.side_stack.setCurrentIndex(2)
-        self.feed.set_picture(self._picture_trial)
+        self.feed.set_picture(self._picture_trial["top"])
+        if dual:
+            self.bottom_feed.set_picture(self._picture_trial["bottom"])
         self._refresh_buttons()
+
+    def _side_feed(self, side):
+        return self.bottom_feed if side == "bottom" else self.feed
+
+    def _picture_side_chosen(self, side):
+        """TOP / BOTTOM in Picture edit: that camera big, its settings on the sliders."""
+        if self._edit_kind != "picture" or side == self._picture_side:
+            return
+        self._original_held(False)
+        self._picture_side = side
+        self.picture_panel.show_side(side)
+        self.picture_panel.set_look(self._picture_trial[side])
+        self.stage.set_bottom_big(side == "bottom")
 
     def _picture_tried(self, look):
         if self._edit_kind == "picture":
-            self._picture_trial = look
+            self._picture_trial[self._picture_side] = look
             if not self._holding_original:
-                self.feed.set_picture(look)
+                self._side_feed(self._picture_side).set_picture(look)
 
     def _original_held(self, held):
         """'Hold: original': the camera's picture as the ..._original file keeps it."""
-        if self._edit_kind == "picture":
+        if self._edit_kind == "picture" and held != self._holding_original:
             self._holding_original = held
-            self.feed.set_picture(picture_mod.PictureLook() if held else self._picture_trial)
+            self._side_feed(self._picture_side).set_picture(
+                picture_mod.PictureLook() if held else self._picture_trial[self._picture_side])
 
     def _finish_picture_edit(self, commit):
         if self._edit_kind != "picture":
             return
-        trial = self._picture_trial
+        trials = self._picture_trial
         self._edit_kind = None
         self._picture_trial = None
         self._holding_original = False
         self.feed.set_picture(None)
+        self.bottom_feed.set_picture(None)
         self.side_stack.setCurrentIndex(0)
-        if commit and trial is not None and trial != self.picture_look:
+        if commit and trials["top"] != self.picture_look:
+            trial = trials["top"]
             self.picture_look = trial
             LOG.info("Picture edit: the pictures are saved %s", f"with {trial.summary()} (and the camera's own "
                      "full picture as ..._original)" if trial.active else "as the camera takes them")
             self._apply_settings({"picture": trial.to_dict()})
+        if commit and trials["bottom"] != self.bottom_look:
+            trial = trials["bottom"]
+            LOG.info("Picture edit: the bottom pictures are saved %s", f"with {trial.summary()} (and the camera's "
+                     "own full picture as ..._bottom_original)" if trial.active else "as the camera takes them")
+            self._apply_settings({"bottom_camera": {**self.bottom_settings, "picture": trial.to_dict()}})
         self.engine.reset_observation()
         self._update_pause()
         self._refresh_buttons()
@@ -1791,6 +1824,7 @@ class MainWindow(QMainWindow):
         self._before = (None, "")
         self._sync_bottom()
         self._refresh_scene(time.monotonic(), raw_detected=False)
+        self._refresh_buttons()             # Picture edit: ON may come from the bottom camera's settings
 
     def _profile_chosen(self, index):
         name = self.profile_combo.itemText(index)

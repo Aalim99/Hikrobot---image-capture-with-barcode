@@ -1751,3 +1751,59 @@ def test_settings_can_calibrate_only_while_the_bottom_camera_is_open(both_rig, m
     win._profile_chosen(win.profile_combo.findText("Top only"))
     win._open_settings()
     assert given[-1]["on_calibrate"] is None and given[-1]["on_balance_bottom"] is None
+
+
+def test_picture_edit_has_its_own_settings_for_the_bottom_camera(both_rig, caplog):
+    from picture import PictureLook
+    caplog.set_level(logging.INFO, logger="barcode")
+    win, panel = both_rig.win, both_rig.win.picture_panel
+    win.picture_btn.click()
+    assert not panel.sides.isHidden() and panel.side == "top" and not win.stage.bottom_big
+    panel.sliders["brightness"].setValue(-30)                        # the top camera's
+    assert win.feed._picture == PictureLook(brightness=-30) and win.bottom_feed._picture == PictureLook()
+
+    panel.side_btns["bottom"].click()
+    assert win.stage.bottom_big and panel.look() == PictureLook()      # the bottom camera's own, big
+    panel.sliders["sharpen"].setValue(10)
+    assert win.bottom_feed._picture == PictureLook(sharpen=1.0) and win.feed._picture == PictureLook(brightness=-30)
+    panel.original_btn.pressed.emit()
+    assert win.bottom_feed._picture == PictureLook() and win.feed._picture == PictureLook(brightness=-30)
+    panel.original_btn.released.emit()
+
+    QTest.mouseClick(win.view, Qt.LeftButton, pos=QPoint(20, 20))     # the small top view: back to TOP
+    assert panel.side == "top" and panel.look() == PictureLook(brightness=-30) and not win.stage.bottom_big
+    panel.done_btn.click()
+    stored = config.load_settings()
+    assert stored["picture"] == {"brightness": -30} and stored["bottom_camera"]["picture"] == {"sharpen": 1.0}
+    assert win.bottom_look == PictureLook(sharpen=1.0) and win.feed._picture is None and win.bottom_feed._picture is None
+    log = "\n".join(r.getMessage() for r in caplog.records)
+    assert "Picture edit: the bottom pictures are saved with sharpen 1" in log
+
+    image, _ = cut_scene(SIX, size=SIZE, angles=[0] * 6)
+    both_rig.show(image)
+    both_rig.arm()
+    assert wait_until(lambda: win.session_count == 1)
+    batch = both_rig.captures / f"BATCH_{SIX[0]}"
+    assert (batch / f"BATCH_{SIX[0]}_attempt_1_bottom_original.jpg").exists()
+    assert (batch / f"BATCH_{SIX[0]}_attempt_1_original.jpg").exists()
+    assert "Bottom picture: sharpen 1 (the camera's picture is kept as ..._bottom_original)" in \
+        (batch / "log.txt").read_text(encoding="utf-8")
+
+
+def test_picture_edit_cancel_keeps_both_cameras_settings(both_rig):
+    from picture import PictureLook
+    win, panel = both_rig.win, both_rig.win.picture_panel
+    win.stage.swap()                                                   # the bottom big: Picture edit starts there
+    win.picture_btn.click()
+    assert panel.side == "bottom" and panel.side_btns["bottom"].isChecked()
+    panel.sliders["contrast"].setValue(150)
+    panel.cancel_btn.click()
+    assert win.bottom_look == PictureLook() and config.load_settings()["bottom_camera"]["picture"] == {}
+    assert win.bottom_feed._picture is None
+
+
+def test_picture_edit_for_a_product_without_the_bottom_shows_no_choice(cut_rig):
+    win = cut_rig.win
+    win.picture_btn.click()
+    assert win.picture_panel.sides.isHidden() and win.picture_panel.side == "top"
+    win.picture_panel.cancel_btn.click()

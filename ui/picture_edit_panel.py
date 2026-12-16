@@ -4,9 +4,13 @@ and clearer (picture.py), shown in the sidebar while Picture edit is on (F4).
 Every change is sent at once (lookChanged), so the live view, which shows
 the picture the way it will be saved, follows the sliders. Holding "Hold:
 original" shows the camera's picture for comparison (originalHeld).
+
+For a product that captures the bottom too, TOP / BOTTOM choose which
+camera's pictures the sliders are for (sideChosen): each has its own.
 """
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
+    QButtonGroup,
     QComboBox,
     QFrame,
     QGridLayout,
@@ -15,6 +19,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSlider,
     QVBoxLayout,
+    QWidget,
 )
 
 from picture import LIMITS, PictureLook
@@ -64,6 +69,7 @@ class PictureEditPanel(QFrame):
     originalHeld = Signal(bool)       # True while "Hold: original" is held down
     done = Signal()
     cancelled = Signal()
+    sideChosen = Signal(str)          # "top" or "bottom": the camera whose pictures the sliders are for
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -74,6 +80,23 @@ class PictureEditPanel(QFrame):
         layout.setSpacing(8)
 
         layout.addWidget(_caption("PICTURE EDIT"))
+        self.sides = QWidget()          # TOP / BOTTOM: only for a product that captures the bottom too
+        row = QHBoxLayout(self.sides)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(6)
+        self._side_group = QButtonGroup(self)
+        self.side_btns = {}
+        for side, text, tip in (("top", "TOP", "The top camera's pictures"),
+                                ("bottom", "BOTTOM", "The bottom camera's pictures: their own settings")):
+            button = QPushButton(text)
+            button.setCheckable(True)
+            button.setToolTip(tip)
+            self._side_group.addButton(button)
+            button.clicked.connect(lambda _on, s=side: self._side_clicked(s))
+            row.addWidget(button, 1)
+            self.side_btns[side] = button
+        self.sides.setVisible(False)
+        layout.addWidget(self.sides)
         # every text here either wraps or is short: the sidebar is narrow, and Windows' font is large
         layout.addWidget(_hint("The live view shows the picture as it will be saved. Zoom in on a label "
                                "(mouse wheel) to judge it at the real pixels."))
@@ -128,12 +151,38 @@ class PictureEditPanel(QFrame):
         layout.addLayout(buttons)
 
         layout.addSpacing(4)
-        layout.addWidget(_hint("One setting for every product. With any setting on, the camera's own full picture "
-                               "is saved too, as …_original. Sharpening cannot add detail the lens missed: "
-                               "focus, light and exposure come first. The blur check still judges the camera's "
-                               "picture."))
+        self.about = _hint("")
+        layout.addWidget(self.about)
         layout.addStretch()
+        self.set_sides(False)
         self.set_look(PictureLook())
+
+    # ---- TOP / BOTTOM ----
+
+    def set_sides(self, both: bool, side: str = "top"):
+        """Show TOP / BOTTOM (a product that captures the bottom too), with `side` chosen."""
+        self.sides.setVisible(both)
+        self.show_side(side if both else "top")
+
+    def show_side(self, side: str):
+        """Mark `side` as the one being edited (without sending sideChosen)."""
+        self.side = side
+        for name, button in self.side_btns.items():
+            button.setChecked(name == side)
+            button.setProperty("variant", "primary" if name == side else "ghost")
+            button.style().unpolish(button)
+            button.style().polish(button)
+        kept = "…_bottom_original" if side == "bottom" else "…_original"
+        self.about.setText(("Each camera has its own settings, for every product. " if not self.sides.isHidden() else
+                            "One setting for every product. ")
+                           + f"With any setting on, the camera's own full picture is saved too, as {kept}. "
+                           "Sharpening cannot add detail the lens missed: focus, light and exposure come first. "
+                           "The blur check still judges the camera's picture.")
+
+    def _side_clicked(self, side):
+        if side != self.side:
+            self.show_side(side)
+            self.sideChosen.emit(side)
 
     def _slider_grid(self, table):
         grid = QGridLayout()

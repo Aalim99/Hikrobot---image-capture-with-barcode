@@ -3,6 +3,7 @@ installation works, without a camera and without showing a window.
 
 It reads synthetic boards (joined in a panel, and cut on a table), saves a
 capture with its report, runs every Picture edit setting on a picture,
+calibrates a synthetic bottom camera and saves each board's bottom with it,
 imports an SN list, runs the real window for a few
 seconds on the synthetic camera, and reports whether the Hikrobot MVS SDK is
 installed (reported, not required: the SDK comes from the MVS install on
@@ -144,6 +145,51 @@ def _picture():
     return f"sharpen, noise reduction, local contrast, tone and colour on 5 MP in {seconds:.2f} s"
 
 
+def _bottom(folder):
+    import bottom_calibration
+    from board_finder import find_separate_boards
+    from capture_session import save_scene_capture
+    from demo_source import BOTTOM_SIZE, bottom_mapping, underside
+    from frame import BGR, Frame
+    from profiles import Profile
+    from synthetic_boards import board_at, cut_scene
+
+    import cv2
+    import numpy as np
+
+    size = (2400, 1500)
+    truth = bottom_mapping(size, BOTTOM_SIZE)          # the glass seen from below: mirrored, turned, other size
+
+    def below(top):
+        return cv2.warpPerspective(underside(top), truth, BOTTOM_SIZE, borderValue=(245, 245, 245))
+
+    def middle(image):
+        boxes = find_separate_boards(*Frame(image, BGR).preview(1600))
+        if len(boxes) != 1:
+            raise RuntimeError(f"{len(boxes)} boards found where one lies")
+        return boxes[0].center
+
+    places = []
+    for place in [(400, 300), (2000, 320), (1980, 1200), (420, 1180), (1200, 750)]:
+        top, _ = board_at(SIX[0], place, size=size)
+        places.append((middle(top), middle(below(top))))
+    calibration = bottom_calibration.fit(places, size, BOTTOM_SIZE)
+    corners = [(0, 0), (size[0], 0), (size[0], size[1]), (0, size[1])]
+    off = np.linalg.norm(bottom_calibration.to_bottom(calibration.h, corners)
+                         - bottom_calibration.to_bottom(truth, corners), axis=1).max()
+    if off > 15:
+        raise RuntimeError(f"the calibration is {off:.0f} px off at a corner")
+
+    image, _ = cut_scene(SIX, size=size, angles=CUT_ANGLES)
+    scene, frame = _read(image, Profile(panel_enabled=False))
+    saved = save_scene_capture(str(Path(folder) / "bottom"), scene, frame.bgr(best=True), panel_mode=False,
+                               bottom_bgr=below(image), bottom_mapping=calibration.h)
+    if len(saved.bottom_boards) != len(SIX) or not all(path.is_file() for _, path in saved.bottom_boards):
+        raise RuntimeError(f"{len(saved.bottom_boards)} of {len(SIX)} bottom crops written")
+    return (f"calibrated from {len(places)} places (error {calibration.error_px:.1f} px, {off:.1f} px at the "
+            f"corners), {len(saved.bottom_boards)} bottom crops saved")
+
+
 def _sn_list(folder):
     import re
 
@@ -226,6 +272,7 @@ def run(report_path=None) -> int:
         checks.run("panel of boards", _panel)
         checks.run("cut boards + saving + report + search", lambda: _cut(tmp))
         checks.run("picture settings", _picture)
+        checks.run("bottom camera", lambda: _bottom(tmp))
         checks.run("SN list from Excel", lambda: _sn_list(tmp))
         checks.run("window", lambda: _window(tmp))
         checks.run("Hikrobot SDK (info)", _sdk)

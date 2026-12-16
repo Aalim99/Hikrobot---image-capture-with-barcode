@@ -24,6 +24,10 @@ serial number. A whole panel or a batch of cut boards is handled at once:
 - lets you choose, **per alert**, to hold and alert, hold silently or ignore it
   (**Settings → Alerts**),
 - writes a daily **capture report** (CSV for Excel) and **finds any SN** again (Ctrl+F),
+- with a **second camera under a glass plate** (switched on per product), also saves the
+  **bottom** of the product, taken together with the top picture: the whole bottom picture
+  and, once calibrated, **each board's bottom in its SN folder** (see
+  [Two cameras](#two-cameras-top-and-bottom)),
 - keeps an **error/event log**, and comes as a ready-made **Windows .exe**.
 
 > **Ringkas (BM):** Guna **ProjectSandwich.exe** (lihat [Install the .exe](#install-the-exe-no-python)):
@@ -56,6 +60,21 @@ serial number. A whole panel or a batch of cut boards is handled at once:
 > Alert baru pada masa depan akan muncul sendiri dalam tab itu. Laporan harian:
 > `folder-output/_reports/captures_<tarikh>.csv`; cari SN dengan **Ctrl+F**. Log ralat:
 > `logs\app.log` (Settings → Open log folder). Cuba tanpa kamera: `--demo panel` / `--demo cut`.
+>
+> **Dua kamera (atas + bawah kaca), 2.0.0:** kamera kedua (Hikrobot USB3, MP lain pun boleh)
+> di bawah kaca ambil gambar **bawah** produk serentak dengan gambar atas. ON/OFF ikut produk:
+> **Profiles… → "Capture the bottom too"**. Produk lain tak sentuh kamera bawah langsung.
+> Setup sekali: **Settings → Bottom camera** → pilih kamera (bukan kamera atas), exposure dll.
+> Live view: kamera bawah kecil di sudut, **klik** untuk tukar besar/kecil. Fail: nama sama,
+> tambah `_bottom` (`BATCH_<SN>_attempt_1_bottom.jpg` sebelah `_full`). **Calibrate…** (tab yang
+> sama): letak SATU board atas kaca → **Add place** → alih ke penjuru/tengah → ulang 4-6 kali →
+> **Save**. Lepas tu setiap board dapat gambar bawah sendiri dalam folder SN:
+> `<SN>/<SN>_attempt_N_bottom.jpg` (dipusing macam board diterbalikkan, tulisan boleh dibaca),
+> dan live view kamera bawah tunjuk outline + SN setiap board (kalau tak kena atas board =
+> kamera teralih, calibrate semula). Kamera bawah tercabut/tiada gambar = alert merah
+> **"Bottom camera not ready"**, capture ditahan; **Capture anyway** = simpan atas sahaja.
+> **Picture edit (F4)** ada **TOP / BOTTOM**: setting sendiri untuk gambar bawah. Barcode
+> dibaca dari kamera atas sahaja. Lampu bawah kaca: dari tepi, elak pantulan kamera dalam kaca.
 
 ## What it looks like
 
@@ -78,6 +97,8 @@ serial number. A whole panel or a batch of cut boards is handled at once:
 ![Settings](docs/settings.png)
 
 ![Settings → Alerts: hold and alert, hold silently, or ignore each problem](docs/settings-alerts.png)
+
+![Two cameras: the bottom camera under the glass, small in the corner (click to swap)](docs/two-cameras.png)
 
 </details>
 
@@ -260,7 +281,8 @@ python main.py          (or double-click run.bat, or ProjectSandwich.exe)
 | **PRODUCT** / **Profiles…** | Pick or edit the product profile (rules above) |
 | **START / STOP** (F2) | Arms / disarms auto-capture. While stopped nothing is saved, but reading continues on screen |
 | **CAPTURE / CANCEL** (F2) | In place of START / STOP when *Auto detect* is off (see *Capturing at the press of a button*): reads the boards in view and captures them once; pressed again while it is still reading, cancels |
-| **Picture edit** (F4), bottom right | Sharpen, noise reduction, local contrast… for the saved pictures (see *Picture edit* below). Reads **Picture edit: ON** while any setting is on |
+| **Picture edit** (F4), bottom right | Sharpen, noise reduction, local contrast… for the saved pictures (see *Picture edit* below). Reads **Picture edit: ON** while any setting is on. **TOP / BOTTOM** for a product with the bottom camera |
+| The small view in the corner | Only for a product that captures the bottom too: the other camera. **Click** it to make it big (the big one keeps zoom); outlines, clicking boards and Barcode edit are on the top camera |
 | **Barcode edit** (F3) | The product's scan area and barcode image settings (see *Barcode edit* below). Drag on empty space to draw the scan area, drag inside to move, drag a handle to resize; Enter or **Done** = keep, Esc or **Cancel** = keep the old ones, **Clear box** = scan the whole picture |
 | Click a board | Type or scan its SN (a handheld scanner works like a keyboard). Typed SNs are shown amber and marked `manual` in the files |
 | **Zoom**: mouse wheel, **− / + / Fit** above the picture, or `+` `-` `0` keys | Zooms about the mouse. Drag to move the zoomed picture (right-drag also works while editing the scan area); double-click or `0` = whole frame. Zoomed in, the picture comes straight from the full-resolution frame, so you see the real sensor pixels: good for checking focus and labels. Clicking boards and editing the scan area work while zoomed |
@@ -270,7 +292,7 @@ python main.py          (or double-click run.bat, or ProjectSandwich.exe)
 | **SN LIST**: **Import… / Missing… / Clear** | The lot's expected SNs (see *SN list*) |
 | **Find** box, or Ctrl+F | Search the capture reports for an SN or panel code (see *Capture report and search*) |
 | **Reconnect** (F5) | Re-opens the camera, e.g. after re-plugging a cable |
-| **Settings** | **General**: output folder, camera, timing, **Open log folder**. **Alerts**: the banner and sound, and what to do about each problem |
+| **Settings** | **General**: output folder, camera, timing, **Open log folder**. **Alerts**: the banner and sound, and what to do about each problem. **Bottom camera**: the second camera and its calibration |
 
 ### Barcode edit
 
@@ -335,6 +357,13 @@ off. With any setting on:
 - saving takes a little longer, in the background: on a 26 MP picture sharpen is about
   0.1 s, light noise reduction 0.15 s, strong 0.2 s, local contrast 0.2 s, everything at
   once about 0.5 s (plus writing the extra `_original` file).
+
+**A product with the bottom camera** gets **TOP / BOTTOM** at the top of the panel: each
+camera has its own settings (the bottom one's in `settings.json` under
+`bottom_camera.picture`). **BOTTOM** makes the bottom camera big and shows its picture as
+it will be saved; clicking the small view does the same. **Done** keeps both, **Cancel**
+neither. With a bottom setting on, the bottom camera's own picture is kept too, as
+`…_bottom_original`.
 
 With every setting off (the default) the pictures are saved exactly as before.
 **Software cannot add detail the lens and sensor never caught**: focus, aperture, light
@@ -410,6 +439,14 @@ works either way. The report's *Trigger* column says `CAPTURE button` for these 
 **With Picture edit settings on**, the folder with the `_full` picture (the panel's, or
 `BATCH_…`) also gets `…_attempt_1_original.jpg`: the camera's picture before the
 settings.
+
+**A product with the bottom camera** (see *Two cameras*) adds, with the same names:
+
+```
+{output}/BATCH_12349524/BATCH_12349524_attempt_1_bottom.jpg   the bottom camera's whole picture
+{output}/12349524/12349524_attempt_1_bottom.jpg               board's bottom (once calibrated)
+{output}/1234T56T7654321-000626/01_12349524/12349524_attempt_1_bottom.jpg     the same, panel mode
+```
 
 **Every capture** also adds its boards to the day's report:
 
@@ -519,6 +556,7 @@ switching the banner off makes every problem silent.
 | | Wrong number of boards | Only when the product sets *Boards in view*: the boards in view are captured |
 | SN list | SN not in the SN list | The board is captured; the report says *In SN list = no* |
 | Image quality | Image blurred / too dark / too bright / overexposed | Captured; the report's *Quality* column still names the problem |
+| Cameras | Bottom camera not ready | Only for a product with *Capture the bottom too*: captured with the top picture only; the log says the bottom is missing |
 
 Hover a problem in the tab for when it happens and what Ignore does. **All back to Hold + alert** undoes
 every choice. Ignored problems are written to the report's *Problems* column with
@@ -533,6 +571,105 @@ board. An SN read just after the capture does not make the same boards a new cap
 A problem added in a later version appears in the tab by itself, set to **Hold +
 alert**. **Updating from 1.5**: *Check blur and exposure* turned off becomes the four
 image problems set to **Ignore**.
+
+## Two cameras: top and bottom
+
+The product lies on a **glass plate**. The main camera above it reads the barcodes and takes
+the pictures as always; a **second Hikrobot camera under the glass** takes the product's
+**bottom** with every capture. It is switched on **per product**: a product without
+*Capture the bottom too* never opens the bottom camera, and its files are exactly as before.
+
+![Two cameras: the bottom camera big, each board's outline and SN mapped onto it, the top camera small](docs/two-cameras-bottom.png)
+
+### Setting it up
+
+1. **Wiring.** Both cameras on USB 3.0, each on its **own USB controller** if the PC has one
+   (a PCIe USB 3.0 card for the second one is cheap). The bottom camera only takes still
+   pictures, so its default **3 fps** is plenty and leaves the USB link to the top camera.
+   Any Hikrobot USB3 camera works; it may have a different resolution from the top one.
+2. **Light under the glass.** Light the bottom from the sides (a ring or two bars at a low
+   angle), keep the space under the glass dark, and tilt or shade so the camera does not see
+   itself or the lamp mirrored in the glass. A plain, dark background **above** the glass
+   (or the top light switched to the product) helps the bottom picture too.
+3. **Settings → Bottom camera.** Choose the device (it is never picked by itself, and it can
+   not be the top camera), then exposure, gain, white balance and gamma, like the top camera.
+   **Save**. The top camera's *first camera found* never takes the bottom camera.
+4. **Profiles… →** the product → tick **Capture the bottom too (bottom camera)** → **Save**.
+   Choose that product: the bottom camera opens and shows small in the corner of the live
+   view (**BOTTOM**). Click it to make it big; click the small top view to swap back.
+5. **Calibrate** (once, and again after moving a camera): see below.
+
+### Calibrate: each board's own bottom
+
+Without calibration the app saves the bottom camera's **whole picture** only. Calibrated, it
+also cuts out **each board's bottom** and saves it in that board's SN folder, and the big
+bottom view shows every board's outline and SN (a quick check that it is still right).
+
+![Calibrate: one board at several places on the glass; both cameras side by side](docs/calibrate.png)
+
+1. Choose a product with *Capture the bottom too*, then **Settings → Bottom camera →
+   Calibrate…**
+2. Put **ONE** board on the glass, where both cameras see it whole.
+3. **Add place**: both pictures get a numbered dot where the board is. Move the board to
+   another place (the corners and the middle of the glass, turned a little each time) and
+   **Add place** again: at least **4** places, 5-6 is better.
+4. From 4 places the dialog shows the error of each place in px and draws every place's
+   outline on the bottom picture: each outline should sit on its board. A place that does not
+   fit is left out (and marked); a too large error says *high: calibrate again*. **Remove last**
+   undoes a place.
+5. **Save** in the dialog, then **Save** in Settings.
+
+When the board is not found by itself in the bottom picture (a busy background under the
+glass), tick **Click the board in the bottom picture myself** and click its middle after
+**Add place**.
+
+![Settings → Bottom camera: the camera, and the calibration's state](docs/settings-bottom.png)
+
+A calibration belongs to one pair of cameras at one resolution each: after a camera is
+changed, or its picture size is, the app says *calibrate again* (on the Bottom camera tab,
+in the log, and in the capture's log.txt) and saves the whole bottom picture only.
+
+### What is saved
+
+The top files are unchanged. The bottom ones have the same names plus `_bottom`:
+
+| File | What |
+|---|---|
+| `…_attempt_1_bottom.jpg` next to `…_attempt_1_full.jpg` | The bottom camera's whole picture |
+| `…_attempt_1_bottom_original.jpg` | Only with a bottom Picture edit setting on: the camera's picture before it |
+| `<SN>/<SN>_attempt_N_bottom.jpg` (panel mode: `<PANEL>/01_<SN>/…`) | That board's bottom (calibrated), with the same N as its top picture |
+| `…_01_NOT_READ_bottom.jpg` | The bottom of a board whose code was not read |
+
+Each board's bottom is **turned over left to right**, like the board in your hand turned over,
+so its print reads normally, and it is at the **bottom camera's own resolution** (so its size in
+pixels differs from the top crop's). `_boards.txt` gets a *Bottom image* column, `log.txt`
+says when the bottom picture was taken against the top one (e.g. `Bottom taken: +0.12 s from
+the top picture`), and the capture
+report has *Bottom image* / *Bottom full image* columns (Search → **Open bottom**).
+
+### When the bottom camera is not ready
+
+Unplugged, still opening, or no picture for 2 s: the capture is held with the red banner
+**Bottom camera not ready** (and its beep). Plug it back or press **F5 Reconnect**; the capture
+then goes ahead by itself. **Capture anyway** saves the top only, and the log says *Bottom: not
+captured*. *Settings → Alerts → Bottom camera not ready* can hold silently or ignore it instead.
+
+### Picture edit for the bottom
+
+**Picture edit (F4)** shows **TOP / BOTTOM** for such a product: the bottom has its own
+settings (sharpen, noise reduction…), kept with the bottom camera in Settings. See *Picture
+edit*.
+
+### Troubleshooting two cameras
+
+| Problem | What to do |
+|---|---|
+| *Choose the bottom camera in Settings → Bottom camera* | No device chosen yet, see step 3 |
+| The top camera's live view stutters with both cameras | Lower the bottom camera's frame rate (2 fps), or put it on another USB controller |
+| *Calibrate…* is greyed out | Choose a product with *Capture the bottom too* first (the camera opens then) |
+| The outlines in the bottom view miss the boards | A camera or the glass moved: calibrate again |
+| *Bottom crops: not made - calibrated for … pictures* | A camera or its resolution changed: calibrate again |
+| The bottom picture shows the camera or lamp mirrored | Move the light further to the side, darken under the glass |
 
 ## Capture report and search
 
@@ -551,6 +688,10 @@ Excel (UTF-8 with BOM; text that Excel would run as a formula is written with a 
 | Trigger, Attempt | `automatic (every board read)`, `capture anyway (operator)` or `manual entry` (single board, typed); the attempt number |
 | Crop image, Full image | The files, relative to the output folder |
 | Problems | What was wrong with that board (or the whole capture) when it was saved |
+| Bottom image, Bottom full image | The board's bottom and the bottom camera's whole picture (*Two cameras*); empty without |
+
+A day's file started by an older version (without the last columns) is left as it is: that
+day's new rows go to `captures_YYYY-MM-DD_2.csv`. Search reads both.
 
 **If the report is open in Excel**, Windows locks it. The app keeps the new rows,
 shows an amber note, and writes them as soon as the file is closed (it retries every 20
@@ -560,7 +701,8 @@ written into the log, so nothing is lost.
 **Search**: type part of an SN or panel code in the **Find** box (RECENT CAPTURES) or
 press **Ctrl+F**. Every report in the output folder is searched, newest capture first
 (up to 500 rows). Select a row and **Open image** (or double-click), **Open full
-picture** or **Open folder**.
+picture**, **Open bottom** (the board's bottom, else the whole bottom picture) or **Open
+folder**.
 
 ## Log
 
@@ -588,6 +730,7 @@ any unexpected error with its details. One file per day, the last 30 days are ke
 | Barcode gone before re-capture | How long the boards must be out of view before they can be captured again (auto detect only) |
 | Identical reads required | How many times an SN must be read on a board before it counts |
 | **Alerts** tab | The red banner, its beep, *Alert after*, and Hold + alert / Hold silently / Ignore for each problem (see *Alerts*) |
+| **Bottom camera** tab | The camera under the glass: device (chosen by hand, never the top one), exposure, gain, white balance, gamma, frame rate (default 3 fps), and **Calibrate…** (see *Two cameras*) |
 | Show every barcode | Draws every code, not just the SNs, and reads every barcode type on every scan (slower): a setup aid for writing profile rules |
 | **Open log folder** | Opens `logs\` (see *Log*) |
 
@@ -773,7 +916,7 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
-The suite (602 tests) needs no hardware and no display, and runs on Windows on every
+The suite (672 tests) needs no hardware and no display, and runs on Windows on every
 push (GitHub Actions, before the .exe is built). Board finding, numbering, rules,
 tracking, the capture logic and saving run on synthetic boards drawn by
 `synthetic_boards.py`; the window is driven end to end with a stage camera. The Hikrobot
