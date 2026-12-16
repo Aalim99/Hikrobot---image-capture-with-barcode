@@ -2,7 +2,8 @@
 installation works, without a camera and without showing a window.
 
 It reads synthetic boards (joined in a panel, and cut on a table), saves a
-capture with its report, imports an SN list, runs the real window for a few
+capture with its report, runs every Picture edit setting on a picture,
+imports an SN list, runs the real window for a few
 seconds on the synthetic camera, and reports whether the Hikrobot MVS SDK is
 installed (reported, not required: the SDK comes from the MVS install on
 the PC that has the camera).
@@ -123,6 +124,26 @@ def _cut(folder):
     return f"6 outlines at up to {max(map(abs, CUT_ANGLES))} degrees, crops and report saved, search finds {SIX[3]}"
 
 
+def _picture():
+    """Every Picture edit setting on a 5 MP picture: the filters they need are in this build."""
+    import numpy as np
+
+    import picture
+    from synthetic_boards import cut_scene
+
+    image, _ = cut_scene(SIX, size=(2736, 1824), angles=[0] * 6)
+    look = picture.PictureLook(sharpen=1.0, denoise=2, even_light=2, brightness=5, contrast=1.1, gamma=1.1,
+                               saturation=1.2)
+    started = time.monotonic()
+    out = picture.apply(image, look)
+    seconds = time.monotonic() - started
+    if out.shape != image.shape or out.dtype != np.uint8 or np.array_equal(out, image):
+        raise RuntimeError("the picture settings changed nothing")
+    if picture.apply(image, picture.PictureLook()) is not image:
+        raise RuntimeError("the default settings changed the picture")
+    return f"sharpen, noise reduction, local contrast, tone and colour on 5 MP in {seconds:.2f} s"
+
+
 def _sn_list(folder):
     import re
 
@@ -204,6 +225,7 @@ def run(report_path=None) -> int:
         checks.run("barcode decoder", _decoder)
         checks.run("panel of boards", _panel)
         checks.run("cut boards + saving + report + search", lambda: _cut(tmp))
+        checks.run("picture settings", _picture)
         checks.run("SN list from Excel", lambda: _sn_list(tmp))
         checks.run("window", lambda: _window(tmp))
         checks.run("Hikrobot SDK (info)", _sdk)

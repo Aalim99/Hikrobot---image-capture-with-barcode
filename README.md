@@ -44,7 +44,12 @@ serial number. A whole panel or a batch of cut boards is handled at once:
 > Nak tekan butang sendiri? **Settings → Auto-capture → Auto detect** OFF: butang jadi
 > **CAPTURE (F2)**; selagi tak tekan, tiada apa dibaca (tiada outline). Tekan sekali = baca
 > board dalam view dan capture sekali (board tanpa SN ditahan dengan alert merah macam
-> biasa; tekan lagi = CANCEL). Default ON. **Settings → tab Alerts**:
+> biasa; tekan lagi = CANCEL). Default ON. Gambar nak lebih tajam/jelas? **Picture edit (F4)**
+> (butang bawah kanan): Sharpen, Noise reduction, Local contrast, Brightness, Contrast, Gamma,
+> Colour; live view tunjuk gambar sebiji macam yang akan disimpan (zoom untuk tengok pixel
+> sebenar, tahan *Hold to see the original* untuk banding). **Done** = simpan untuk semua
+> produk. Bila ada setting ON, gambar asal kamera juga disimpan sebagai `…_original`.
+> Fokus, lampu dan exposure tetap paling penting. **Settings → tab Alerts**:
 > setiap alert (contoh *Image blurred*) boleh pilih **Hold + alert** (tahan, banner
 > merah + bunyi), **Hold silently** (tahan, board merah, tiada banner/bunyi) atau
 > **Ignore** (bukan masalah: capture terus, tapi tetap direkod dalam laporan dan log).
@@ -255,6 +260,7 @@ python main.py          (or double-click run.bat, or ProjectSandwich.exe)
 | **PRODUCT** / **Profiles…** | Pick or edit the product profile (rules above) |
 | **START / STOP** (F2) | Arms / disarms auto-capture. While stopped nothing is saved, but reading continues on screen |
 | **CAPTURE / CANCEL** (F2) | In place of START / STOP when *Auto detect* is off (see *Capturing at the press of a button*): reads the boards in view and captures them once; pressed again while it is still reading, cancels |
+| **Picture edit** (F4), bottom right | Sharpen, noise reduction, local contrast… for the saved pictures (see *Picture edit* below). Reads **Picture edit: ON** while any setting is on |
 | **Barcode edit** (F3) | The product's scan area and barcode image settings (see *Barcode edit* below). Drag on empty space to draw the scan area, drag inside to move, drag a handle to resize; Enter or **Done** = keep, Esc or **Cancel** = keep the old ones, **Clear box** = scan the whole picture |
 | Click a board | Type or scan its SN (a handheld scanner works like a keyboard). Typed SNs are shown amber and marked `manual` in the files |
 | **Zoom**: mouse wheel, **− / + / Fit** above the picture, or `+` `-` `0` keys | Zooms about the mouse. Drag to move the zoomed picture (right-drag also works while editing the scan area); double-click or `0` = whole frame. Zoomed in, the picture comes straight from the full-resolution frame, so you see the real sensor pixels: good for checking focus and labels. Clicking boards and editing the scan area work while zoomed |
@@ -299,6 +305,41 @@ a clear picture*) and use these settings for what is left. Each setting costs a 
 time on every scan; on a 26 MP frame read straight on: brightness / contrast / gamma
 about +10 ms, sharpen +20 ms, light noise reduction +15 ms, strong +35 ms, even out
 lighting +45 ms (about 90 ms without settings, 165 ms with all of them).
+
+### Picture edit
+
+**Picture edit** (F4, or the button at the bottom right) sets how the **saved pictures**
+are made sharper and clearer. While it is on, the live view shows the picture **exactly as
+it will be saved**: zoom in on a label or a solder joint (mouse wheel) to judge it at the
+real pixels, and hold **Hold to see the original** to compare with the camera's picture.
+Nothing is read or captured meanwhile, so the picture has no outlines over it.
+
+![Picture edit: a soft, grainy label zoomed to 400 %, with light noise reduction and sharpen 1.0](docs/picture-edit.png)
+
+| Setting | For | Start with |
+|---|---|---|
+| Sharpen | Crisper edges, print and solder joints. Too much gives bright halos along edges and makes grain look like detail | 0.5-1.0 |
+| Sharpen radius | The size of the detail sharpened: 1 px for a picture in focus, 1.5-2 px for a slightly soft one | 1.0 px |
+| Noise reduction | Grain (sensor noise, high gain). Edge-preserving: edges and print stay. Comes before sharpening, which makes grain stronger. **Strong** also smooths very faint print: for a grainy picture only | Light |
+| Local contrast | Brings out faint print and markings, in shadow and in light alike. It makes grain stronger too: use it with noise reduction | 1-2 |
+| Brightness / Contrast / Gamma | A picture that is too dark, flat or light (better: exposure or light) | - |
+| Colour | Colour strength: above 1 more vivid, below 1 paler, 0 grey | 1.0 |
+
+**Done** (or F4 again) saves the settings for **every product** (in `settings.json`,
+under `picture`); **Cancel** (Esc) keeps the old ones; **Reset all** turns every setting
+off. With any setting on:
+
+- every picture of a capture (full, labeled and every board's crop) is saved through
+  them, and the camera's own full picture is kept too, as `…_attempt_N_original.jpg`;
+- each capture's `log.txt` says which settings were used;
+- saving takes a little longer, in the background: on a 26 MP picture sharpen is about
+  0.1 s, light noise reduction 0.15 s, strong 0.2 s, local contrast 0.2 s, everything at
+  once about 0.5 s (plus writing the extra `_original` file).
+
+With every setting off (the default) the pictures are saved exactly as before.
+**Software cannot add detail the lens and sensor never caught**: focus, aperture, light
+and a short exposure come first (see *Getting a clear picture*). The blur and exposure
+check keeps judging the camera's own picture, so sharpening never hides a focus problem.
 
 ### What happens automatically
 
@@ -365,6 +406,10 @@ works either way. The report's *Trigger* column says `CAPTURE button` for these 
 {output}/BATCH_12349524/                                  named after board 1
     BATCH_12349524_attempt_1_full.jpg / _labeled.jpg / _boards.txt
 ```
+
+**With Picture edit settings on**, the folder with the `_full` picture (the panel's, or
+`BATCH_…`) also gets `…_attempt_1_original.jpg`: the camera's picture before the
+settings.
 
 **Every capture** also adds its boards to the day's report:
 
@@ -574,7 +619,19 @@ What the app does to the saved picture:
 
 - It converts the raw Bayer data to colour with OpenCV's **edge-aware** method (about 7%
   lower colour error than the plain method on a synthetic test: small but real).
-- It does **not** sharpen, denoise or "AI-enhance", on purpose: those can invent detail.
+- It does **not** sharpen or denoise unless you turn that on in **Picture edit** (F4),
+  and then it keeps the camera's own picture too (`…_original`). It never "AI-enhances":
+  that invents detail.
+
+**The camera's own Sharpness setting** (in MVS) does not apply here: the app takes the
+camera's raw Bayer data, which carries all the detail and keeps the USB link fast, and the
+camera only sharpens the colour formats it makes itself. Picture edit does that job on
+the PC instead.
+
+**In order, for a sharper picture:** focus on the labels (zoom in, watch the focus meter),
+close the aperture a little (more depth of field), add light so the exposure can be short
+(no motion blur) and the gain low (no grain), and only then Picture edit: a little noise
+reduction, then *Sharpen* 0.5-1.0.
 
 **White balance and gamma.** The app leaves them alone by default. If colours look off,
 compare with the same scene in MVS, then try *White balance: Auto* or **Balance now**.
@@ -605,6 +662,12 @@ small panel DataMatrix needs the same: in a 2000-pixel phone photo of the panel 
 not be read, in the 26 MP camera picture it was.
 
 ## Troubleshooting
+
+**The saved pictures look soft or grainy**: first focus, light and exposure (see
+*Getting a clear picture*); then **Picture edit** (F4): *Noise reduction* Light for
+grain, *Sharpen* 0.5-1.0 for soft edges, *Local contrast* 1-2 for faint print. Zoom in
+on a label and hold **Hold to see the original** to compare. Bright halos along edges
+mean too much *Sharpen* or too big a radius.
 
 **Codes on a noisy, pale, glossy or dark label are not read** (the camera is already as
 good as it gets): open **Barcode edit** (F3), try *Noise reduction*, *Sharpen*, *Even out
@@ -710,7 +773,7 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
-The suite (577 tests) needs no hardware and no display, and runs on Windows on every
+The suite (600 tests) needs no hardware and no display, and runs on Windows on every
 push (GitHub Actions, before the .exe is built). Board finding, numbering, rules,
 tracking, the capture logic and saving run on synthetic boards drawn by
 `synthetic_boards.py`; the window is driven end to end with a stage camera. The Hikrobot

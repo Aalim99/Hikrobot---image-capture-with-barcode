@@ -4,7 +4,8 @@ LiveFeed      newest frame -> the live view's picture, as fast as the camera
               delivers (never waiting for a scan). While the live view is
               zoomed in it also cuts the visible part from the full frame, so
               zooming shows real detail; in Barcode edit (set_look) it shows the
-              picture the way the barcode reader sees it.
+              picture the way the barcode reader sees it, in Picture edit
+              (set_picture) the way it will be saved.
 VisionWorker  newest frame -> one board_reader scan (codes, outlines, boards
               turned upright) + quality of each board -> one PanelScan. Skips
               frames when it cannot keep up (always works on the latest one,
@@ -30,6 +31,7 @@ from PySide6.QtCore import QObject, QRunnable, QThread, Signal
 import app_log
 import barcode_image
 import capture_report
+import picture as picture_mod
 import quality
 import roi as roi_mod
 from barcode_scanner import scan_frame
@@ -44,6 +46,8 @@ LIVE_RESEND_S = 1.0               # a picture the window never took is replaced 
 CAMERA_FPS_WINDOW_S = 2.0         # the camera's frame rate is measured over this long
 DETAIL_MAX_DIM = 2560             # the sharp cut shown while zoomed in, longest edge
 DETAIL_SLACK = 0.25               # cut this much extra round the visible part, for small pans
+PICTURE_FULL_RES_MAX = 4_000_000  # Picture edit: a sharp cut up to this many pixels gets the settings at full
+                                  # resolution (exactly the saved pixels); a bigger one after shrinking it
 UNREADABLE_PROBE_INTERVAL = 0.4   # the "barcode present but unreadable?" probe is slower
 MIN_CYCLE = 0.04                  # never spin faster than ~25 scans/s
 BASELINE_EVERY_S = 1.0            # Barcode edit: the codes read without the settings, counted this often
@@ -72,11 +76,15 @@ class LivePicture:
     camera_fps: float | None = None       # frames a second the camera delivers (None = not known yet)
 
 
-def detail_cut(frame, area, picture_scale):
+def detail_cut(frame, area, picture_scale, picture=None):
     """The part of the frame the zoomed-in view shows, at the resolution the
     screen can use (never more than the sensor has). Only that part is
     converted from the camera's mosaic. None when the picture is already as
     sharp as the screen needs.
+
+    With `picture` (picture.PictureLook, Picture edit) the cut is converted
+    and adjusted the way the saved picture is, so zoomed in on a label the
+    screen shows the pixels that will be saved.
 
     Returns (rgb, (left, top, width, height)) or (None, None)."""
     left, top, width, height = area.rect
@@ -91,13 +99,18 @@ def detail_cut(frame, area, picture_scale):
     y1 = min(frame.height, int(top + height + DETAIL_SLACK * height + 1))
     if x1 <= x0 or y1 <= y0:
         return None, None
-    cut, rect = frame.crop_bgr((x0, y0, x1 - x0, y1 - y0))
+    cut, rect = frame.crop_bgr((x0, y0, x1 - x0, y1 - y0), best=picture is not None)
     if cut is None:
         return None, None
+    full_res = picture is not None and cut.shape[0] * cut.shape[1] <= PICTURE_FULL_RES_MAX
+    if full_res:
+        cut = picture_mod.apply(cut, picture)
     scale = min(1.0, needed, DETAIL_MAX_DIM / max(cut.shape[:2]))
     if scale < 1.0:
         size = (max(1, int(round(cut.shape[1] * scale))), max(1, int(round(cut.shape[0] * scale))))
         cut = cv2.resize(cut, size, interpolation=cv2.INTER_AREA)
+    if picture is not None and not full_res:
+        cut = picture_mod.apply(cut, picture, scale)
     return np.ascontiguousarray(cv2.cvtColor(cut, cv2.COLOR_BGR2RGB)), rect
 
 
@@ -107,13 +120,18 @@ def _as_reader_sees(rgb, look, scale):
     return np.ascontiguousarray(cv2.cvtColor(gray, cv2.COLOR_GRAY2RGB))
 
 
-def live_picture(frame, view=None, look=None):
+def live_picture(frame, view=None, look=None, picture=None):
     """The live view's picture of `frame`: the whole frame, plus the sharp cut
     of `view` (viewport.VisibleArea, None = not zoomed in). With `look`
     (barcode_image.Look, Barcode edit) both show what the barcode reader
-    sees: gray, through the product's settings."""
+    sees: gray, through the product's settings. With `picture`
+    (picture.PictureLook, Picture edit) both show the picture as it will be
+    saved (the whole frame approximately: its kernels are scaled down)."""
     rgb, scale = frame.fast_preview(LIVE_MAX_DIM)
-    detail, detail_rect = detail_cut(frame, view, scale) if view is not None else (None, None)
+    detail, detail_rect = detail_cut(frame, view, scale, picture) if view is not None else (None, None)
+    if picture is not None:
+        bgr = picture_mod.apply(cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR), picture, scale)
+        rgb = np.ascontiguousarray(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
     if look is not None:
         rgb = _as_reader_sees(rgb, look, scale)
         if detail is not None:
@@ -133,6 +151,7 @@ class LiveFeed(QThread):
         self._camera = camera
         self._view = None      # viewport.VisibleArea while the live view is zoomed in
         self._look = None      # barcode_image.Look in Barcode edit
+        self._picture = None   # picture.PictureLook in Picture edit
         self._waiting = threading.Event()   # a picture was sent and the window has not taken it yet
         self._sent_at = 0.0
         self._ids = deque()    # (when, frame id) of the frames seen, for the camera's frame rate
@@ -145,6 +164,10 @@ class LiveFeed(QThread):
     def set_look(self, look):
         """Barcode edit: show the picture through `look`; None = the camera's picture."""
         self._look = look
+
+    def set_picture(self, look):
+        """Picture edit: show the picture as it will be saved; None = the camera's picture."""
+        self._picture = look
 
     def shown(self):
         """The window has the last picture: the next one may come."""
@@ -175,7 +198,7 @@ class LiveFeed(QThread):
                 continue
             last_id = frame.frame_id
             try:
-                picture = live_picture(frame, self._view, self._look)
+                picture = live_picture(frame, self._view, self._look, self._picture)
             except Exception as exc:  # a convert hiccup must not kill the live view
                 self._errors.exception(type(exc).__name__, "Live picture failed; carrying on with the next frame",
                                        now)
@@ -307,20 +330,27 @@ class SaveSignals(QObject):
 
 class SceneSaveTask(QRunnable):
     def __init__(self, signals, output_dir, scene, frame, panel_mode, details,
-                 jpeg_quality, image_format="jpg", report=None, product="", trigger=""):
+                 jpeg_quality, image_format="jpg", report=None, product="", trigger="", picture=None):
         super().__init__()
         self._signals = signals
         self._args = (output_dir, scene, frame, panel_mode, details, jpeg_quality, image_format)
         self._report = report            # capture_report.CaptureReport, or None for no report
         self._context = (product, trigger)
+        self._picture = picture          # picture.PictureLook (Picture edit), or None for the camera's picture
 
     def run(self):
         output_dir, scene, frame, panel_mode, details, quality, image_format = self._args
         label = scene.panel or next((b.sn for b in scene.boards if b.sn), "capture")
         when = datetime.now()
         try:
-            saved = save_scene_capture(output_dir, scene, frame.bgr(best=True), panel_mode, details=details,
-                                       image_format=image_format, jpeg_quality=quality, when=when)
+            image = original = frame.bgr(best=True)
+            if self._picture is not None and self._picture.active:
+                image = picture_mod.apply(original, self._picture)
+            else:
+                original = None      # nothing changed: the picture is the original
+            saved = save_scene_capture(output_dir, scene, image, panel_mode, details=details,
+                                       image_format=image_format, jpeg_quality=quality, when=when,
+                                       original_bgr=original)
         except Exception as exc:  # OSError (disk/permissions), cv2.error, MemoryError...
             app_log.get("save").exception("Saving %s failed", label)
             self._signals.failed.emit(f"{type(exc).__name__}: {exc}", label)

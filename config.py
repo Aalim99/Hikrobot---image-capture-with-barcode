@@ -27,6 +27,7 @@ DEFAULT_SETTINGS = {
     "barcode_lost_reset_seconds": 1.5,
     "image_format": "jpg",        # "jpg" or "png" (lossless, larger and slower to write)
     "jpeg_quality": 95,
+    "picture": {},                # Picture edit (F4): sharpen, noise reduction... for the saved pictures (picture.py)
     "barcode_stable_reads": 2,
     "alerts_enabled": True,       # red banner when boards need the operator
     "alert_sound": True,          # ...and a beep

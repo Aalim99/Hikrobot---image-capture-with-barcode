@@ -15,6 +15,9 @@ Panel mode OFF (boards already cut):
     {out}/{SN}/{SN}_attempt_N.jpg  + log.txt        crop, one folder per board
     {out}/BATCH_{first SN}/BATCH_{first SN}_attempt_N_full / _labeled / _boards.txt
 
+With Picture edit settings on (picture.py), every picture is saved through
+them and the camera's own full picture is kept too, as ..._attempt_N_original.
+
 Every capture (including the first) is numbered, so a re-scan of the same
 barcode just gets the next attempt number and nothing already on disk is
 ever overwritten. The number is shared across formats, so switching between
@@ -57,7 +60,7 @@ def sanitize_sn(raw_sn: str) -> str:
 
 
 def next_attempt_number(folder: Path, clean_sn: str) -> int:
-    pattern = re.compile(rf"^{re.escape(clean_sn)}_attempt_(\d+)(?:_(?:full|labeled|boards))?\.(?:jpg|png|txt)$",
+    pattern = re.compile(rf"^{re.escape(clean_sn)}_attempt_(\d+)(?:_(?:full|original|labeled|boards))?\.(?:jpg|png|txt)$",
                          re.IGNORECASE)
     numbers = []
     if folder.is_dir():
@@ -158,8 +161,13 @@ def save_scene_capture(
     image_format: str = "jpg",
     jpeg_quality: int = 95,
     when: datetime | None = None,
+    original_bgr=None,
 ) -> SceneSaved:
     """Write a multi-board capture; see the layouts in the module docstring.
+
+    `image_bgr` is the picture as it is kept (through the Picture edit
+    settings, if any); `original_bgr`, when given, is the camera's picture
+    before those settings, kept next to it as `..._original`.
 
     Boards without an SN (only possible with 'Capture anyway') are saved as
     NOT_READ. Boards with no outline are listed but get no crop - in panel
@@ -180,6 +188,8 @@ def save_scene_capture(
 
     full_path = folder / f"{stem}_full.{ext}"
     _write_atomic(full_path, encode_image(image_bgr, ext, jpeg_quality))
+    if original_bgr is not None:
+        _write_atomic(folder / f"{stem}_original.{ext}", encode_image(original_bgr, ext, jpeg_quality))
     labeled = annotate.draw_scene(image_bgr, scene)
     _write_atomic(folder / f"{stem}_labeled.{ext}", encode_image(labeled, ext, jpeg_quality))
 

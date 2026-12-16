@@ -80,8 +80,9 @@ class Frame:
         """
         return self._to_bgr(self.data, best)
 
-    def crop_bgr(self, rect):
-        """Debayer just `rect` = (left, top, width, height).
+    def crop_bgr(self, rect, best=False):
+        """Debayer just `rect` = (left, top, width, height); best=True with the
+        saved picture's edge-aware method (Picture edit shows those pixels).
 
         Returns (image, actual_rect). The rectangle is snapped outward to even
         pixels so the Bayer colour phase of the crop matches the sensor's, and
@@ -101,7 +102,7 @@ class Frame:
         if right <= left or bottom <= top:
             return None, (0, 0, 0, 0)
         crop = self.data[top:bottom, left:right]
-        return self._to_bgr(np.ascontiguousarray(crop)), (left, top, right - left, bottom - top)
+        return self._to_bgr(np.ascontiguousarray(crop), best), (left, top, right - left, bottom - top)
 
     def preview(self, max_dim=1600):
         """BGR image shrunk so its longest edge is <= max_dim.

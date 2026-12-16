@@ -452,7 +452,10 @@ def test_the_live_view_moves_at_the_cameras_rate_while_a_slow_scan_runs(cut_rig,
 def test_the_live_chip_tells_the_picture_rate_from_the_scan_rate(cut_rig):
     win = cut_rig.win
     pattern = r"LIVE  ·  (\d+) fps  ·  ([\d.]+) scans/s"
-    assert wait_until(lambda: re.fullmatch(pattern, win.live_chip.text()))
+    # judged once the rate comes from a full set of pictures, not the first few (a start-up burst)
+    assert wait_until(lambda: len(win._picture_times) == win._picture_times.maxlen
+                      and re.fullmatch(pattern, win.live_chip.text()))
+    pump(2 * main_window_module.TICK_MS)                   # the chip is redrawn on the next tick
     fps = int(re.fullmatch(pattern, win.live_chip.text()).group(1))
     assert 5 <= fps <= 15                                  # the stage camera's 10 frames a second
     assert C["ok"] in win.live_chip.styleSheet()
@@ -681,7 +684,8 @@ def test_barcode_edit_shows_the_readers_picture_and_saves_its_settings_with_the_
     assert wait_until(lambda: win.edit_panel.count.text() == "12 codes")
     assert win.edit_panel.compare.text().startswith("with these settings · ")
     assert len(win.view._detections) == 12                    # every code read is marked on the picture
-    assert abs(float(win.view._buffer.mean()) - (camera_mean - 60)) < 10
+    # the picture follows at the camera's frame rate, apart from the scan that counted the codes
+    assert wait_until(lambda: abs(float(win.view._buffer.mean()) - (camera_mean - 60)) < 10)
 
     QTest.keyClick(win.view, Qt.Key_Escape)                   # Cancel keeps the old settings
     assert not win._editing and win.side_stack.currentIndex() == 0
@@ -1203,6 +1207,118 @@ def test_the_focus_meter_shows_while_zoomed_in(cut_rig):
     assert wait_until(lambda: "% of normal" in win.view._focus_text)
     percent = float(win.view._focus_text.split()[1].rstrip("%"))
     assert 80 < percent < 120
+
+
+# ---------- Picture edit: how the pictures are saved ----------
+
+def press_key(rig, key):
+    rig.win.activateWindow()
+    rig.win.find_entry.setFocus()
+    QTest.keyClick(rig.win.find_entry, key)
+
+
+def colour_spread(buffer):
+    """How colourful the live view is: 0 = grey."""
+    return float(np.abs(buffer[..., 0].astype(int) - buffer[..., 2].astype(int)).mean())
+
+
+def read_image(path):
+    return cv2.imdecode(np.fromfile(str(path), np.uint8), cv2.IMREAD_COLOR)
+
+
+def test_picture_edit_shows_the_picture_as_saved_and_nothing_is_captured_meanwhile(cut_rig):
+    from picture import PictureLook
+    win = cut_rig.win
+    assert win.picture_btn.text() == "Picture edit   (F4)" and not win.picture_look.active
+    image, _ = cut_scene(SIX, size=SIZE, angles=[0] * 6)
+    cut_rig.show(image)
+    assert wait_until(lambda: len(win._scene.boards) == 6)
+    pump(300)
+    camera_mean, camera_colour = float(win.view._buffer.mean()), colour_spread(win.view._buffer)
+    assert camera_colour > 2
+
+    press_key(cut_rig, Qt.Key_F4)
+    assert win._edit_kind == "picture" and win.side_stack.currentIndex() == 2
+    assert win.picture_btn.text() == "✓  Done   (F4)"
+    assert not win.start_btn.isEnabled() and not win.edit_btn.isEnabled()
+    assert wait_until(lambda: win.pill.text().endswith("PICTURE EDIT"))
+    assert wait_until(lambda: not win._scene.boards and not win.view._detections), "no outlines over the picture"
+    win.engine.start()                                        # even armed, nothing is captured while editing
+    pump(1200)
+    assert cut_rig.files() == [] and win.session_count == 0
+    assert not win._scene.boards and not win.view._detections, "nothing is read while editing"
+    press_key(cut_rig, Qt.Key_F3)                             # Barcode edit cannot start on top of it
+    assert win._edit_kind == "picture"
+
+    win.picture_panel.sliders["saturation"].setValue(0)       # the live view follows: grey
+    assert wait_until(lambda: colour_spread(win.view._buffer) < 0.8)
+    win.picture_panel.original_btn.pressed.emit()             # hold: the camera's picture
+    assert wait_until(lambda: colour_spread(win.view._buffer) > camera_colour * 0.8)
+    win.picture_panel.original_btn.released.emit()
+    assert wait_until(lambda: colour_spread(win.view._buffer) < 0.8)
+
+    press_key(cut_rig, Qt.Key_Escape)                         # Cancel: nothing changes
+    assert win._edit_kind is None and win.side_stack.currentIndex() == 0
+    assert win.picture_look == PictureLook() and config.load_settings()["picture"] == {}
+    assert wait_until(lambda: colour_spread(win.view._buffer) > camera_colour * 0.8)
+    assert abs(float(win.view._buffer.mean()) - camera_mean) < 3
+    assert wait_until(lambda: win.session_count == 1), "reading and capturing carry on afterwards"
+    assert not any("original" in p.name for p in cut_rig.files())
+
+
+def test_done_saves_the_settings_and_every_capture_then_keeps_the_original_too(cut_rig, caplog):
+    from picture import PictureLook
+    caplog.set_level(logging.INFO, logger="barcode")
+    win = cut_rig.win
+    win.picture_btn.click()                                   # F4
+    assert win.picture_panel.look() == PictureLook()
+    win.picture_panel.sliders["brightness"].setValue(-40)
+    win.picture_panel.sliders["sharpen"].setValue(10)        # 1.0
+    win.picture_panel.done_btn.click()
+    assert win._edit_kind is None and win.picture_look == PictureLook(brightness=-40, sharpen=1.0)
+    assert config.load_settings()["picture"] == {"brightness": -40, "sharpen": 1.0}
+    assert win.picture_btn.text() == "Picture edit: ON   (F4)"
+    assert "brightness -40, sharpen 1" in win.picture_btn.toolTip()
+    log = "\n".join(r.getMessage() for r in caplog.records if r.name.startswith("barcode"))
+    assert "Picture edit: the pictures are saved with brightness -40, sharpen 1" in log
+
+    image, _ = cut_scene(SIX, size=SIZE, angles=[0] * 6)
+    cut_rig.show(image)
+    cut_rig.arm()
+    assert wait_until(lambda: win.session_count == 1)
+    batch = cut_rig.captures / f"BATCH_{SIX[0]}"
+    full = read_image(batch / f"BATCH_{SIX[0]}_attempt_1_full.jpg")
+    original = read_image(batch / f"BATCH_{SIX[0]}_attempt_1_original.jpg")
+    assert abs(float(original.mean()) - float(image.mean())) < 3                 # the camera's picture
+    assert abs(float(full.mean()) - (float(image.mean()) - 40)) < 6              # through the settings
+    crop = read_image(cut_rig.captures / SIX[0] / f"{SIX[0]}_attempt_1.jpg")
+    assert float(crop.mean()) < float(original.mean()) - 20                       # the crops too
+    assert "Picture: brightness -40, sharpen 1 (the camera's picture is kept as ..._original)" in \
+        (batch / "log.txt").read_text(encoding="utf-8")
+
+    # a later session starts with the same settings
+    win2_settings = config.load_settings()
+    assert PictureLook.from_dict(win2_settings["picture"]) == win.picture_look
+
+
+def test_picture_edit_cannot_start_during_barcode_edit(cut_rig):
+    win = cut_rig.win
+    win.edit_btn.click()                                      # Barcode edit
+    assert win._edit_kind == "barcode" and not win.picture_btn.isEnabled()
+    press_key(cut_rig, Qt.Key_F4)
+    assert win._edit_kind == "barcode" and win.side_stack.currentIndex() == 1
+    win.edit_btn.click()
+    assert win._edit_kind is None and win.picture_btn.isEnabled()
+
+
+def test_the_picture_edit_panel_fits_the_sidebar(cut_rig):
+    win = cut_rig.win
+    win.picture_btn.click()
+    pump(100)
+    viewport = win.side_stack.currentWidget().viewport()
+    assert win.picture_panel.minimumSizeHint().width() <= viewport.width()       # nothing cut off at the side
+    win.picture_panel.cancel_btn.click()
+    assert win._edit_kind is None
 
 
 # ---------- auto detect off: one capture per CAPTURE press ----------

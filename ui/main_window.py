@@ -1,5 +1,6 @@
 """The operator window: live view with numbered boards, scan-area editing,
 product profiles, SN list, Start/Stop, operator alerts, history and search."""
+import dataclasses
 import time
 from collections import deque
 from datetime import datetime
@@ -32,6 +33,7 @@ import board_checks
 import board_geometry
 import capture_report
 import config as config_module
+import picture as picture_mod
 import quality
 import roi as roi_mod
 import sn_list as sn_list_module
@@ -43,6 +45,7 @@ from hik_camera import CameraSettings
 from profiles import ProfileStore
 from ui.barcode_edit_panel import BarcodeEditPanel
 from ui.manual_sn_dialog import ManualSnDialog
+from ui.picture_edit_panel import PictureEditPanel
 from ui.profile_dialog import ProfileDialog
 from ui.search_dialog import SearchDialog
 from ui.settings_dialog import SettingsDialog
@@ -200,7 +203,10 @@ class MainWindow(QMainWindow):
         self._geometry_samples = []
         self._recent_codes = {}     # (text, symbology) -> when last read: "Codes in view" in Profiles
         self._edit_look = None      # Barcode edit: the barcode image settings being tried
-        self._editing = False
+        self._edit_kind = None      # None, "barcode" (Barcode edit, F3) or "picture" (Picture edit, F4)
+        self.picture_look = picture_mod.PictureLook.from_dict(settings.get("picture"))   # for the saved pictures
+        self._picture_trial = None  # Picture edit: the settings being tried
+        self._holding_original = False
         self._dialog_open = False
         self._have_frame = False
         self._result_times = deque(maxlen=12)    # scans that came back, for scans/s
@@ -252,11 +258,17 @@ class MainWindow(QMainWindow):
 
         QShortcut(QKeySequence("F2"), self, activated=self._toggle_running)
         QShortcut(QKeySequence("F3"), self, activated=self._toggle_edit)
+        QShortcut(QKeySequence("F4"), self, activated=self._toggle_picture_edit)
         QShortcut(QKeySequence("F5"), self, activated=self._reconnect)
         QShortcut(QKeySequence("Escape"), self, activated=self._escape)
         QShortcut(QKeySequence.Find, self, activated=self._open_search)
 
     # ---------- profile ----------
+
+    @property
+    def _editing(self):
+        """Barcode edit or Picture edit is on: capturing waits and the other actions are blocked."""
+        return self._edit_kind is not None
 
     @property
     def profile(self):
@@ -297,6 +309,19 @@ class MainWindow(QMainWindow):
         edit_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         edit_scroll.setWidget(self.edit_panel)
         self.side_stack.addWidget(edit_scroll)
+        # ... and Picture edit (F4) its own
+        self.picture_panel = PictureEditPanel()
+        self.picture_panel.lookChanged.connect(self._picture_tried)
+        self.picture_panel.originalHeld.connect(self._original_held)
+        self.picture_panel.done.connect(lambda: self._finish_picture_edit(True))
+        self.picture_panel.cancelled.connect(lambda: self._finish_picture_edit(False))
+        picture_scroll = QScrollArea()
+        picture_scroll.setObjectName("sidelist")
+        picture_scroll.setWidgetResizable(True)
+        picture_scroll.setFrameShape(QFrame.NoFrame)
+        picture_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        picture_scroll.setWidget(self.picture_panel)
+        self.side_stack.addWidget(picture_scroll)
         body.addWidget(self.side_stack)
         layout.addLayout(body, 1)
 
@@ -573,6 +598,8 @@ class MainWindow(QMainWindow):
         self.output_label.setObjectName("hint")
         footer.addWidget(self.output_label)
         footer.addSpacing(8)
+        self.picture_btn = _button("", None, self._toggle_picture_edit)
+        footer.addWidget(self.picture_btn)
         footer.addWidget(_button("Reconnect  (F5)", None, self._reconnect))
         footer.addWidget(_button("Settings", None, self._open_settings))
         self._refresh_output_label()
@@ -712,14 +739,28 @@ class MainWindow(QMainWindow):
             _set_variant(self.start_btn, "start")
         self.start_btn.setEnabled(not editing)
 
-        if editing:
+        barcode, picture = self._edit_kind == "barcode", self._edit_kind == "picture"
+        if barcode:
             self.edit_btn.setText("✓  Done")
             _set_variant(self.edit_btn, "editing")
         else:
             self.edit_btn.setText("✎  Barcode edit   (F3)")
             _set_variant(self.edit_btn, None)
-        self.clear_btn.setVisible(editing)
-        self.cancel_btn.setVisible(editing)
+        self.edit_btn.setEnabled(not picture)
+        self.clear_btn.setVisible(barcode)
+        self.cancel_btn.setVisible(barcode)
+        if picture:
+            self.picture_btn.setText("✓  Done   (F4)")
+            _set_variant(self.picture_btn, "editing")
+        else:
+            on = self.picture_look.active
+            self.picture_btn.setText("Picture edit: ON   (F4)" if on else "Picture edit   (F4)")
+            _set_variant(self.picture_btn, "primary" if on else None)
+        self.picture_btn.setToolTip(
+            "Sharpen, noise reduction, local contrast… for the saved pictures"
+            + (f"\nNow: {self.picture_look.summary()} (the camera's picture is kept too, as …_original)"
+               if self.picture_look.active else "\nNow: the pictures are saved as the camera takes them"))
+        self.picture_btn.setEnabled(not barcode)
         self.clear_btn.setEnabled(self.view.working_roi is not None)
 
         self.capture_btn.setEnabled(running and not editing)
@@ -750,9 +791,11 @@ class MainWindow(QMainWindow):
         return note
 
     def _render_status(self, status):
+        if self._editing and status.kind == "stopped":   # an edit while START is off: say so, not STOPPED
+            status = dataclasses.replace(status, kind="paused")
         text, pill_colour, readout_colour = PILLS[status.kind]
         if status.kind == "paused" and self._editing:
-            text, pill_colour = "BARCODE EDIT", "warn"
+            text, pill_colour = ("PICTURE EDIT" if self._edit_kind == "picture" else "BARCODE EDIT"), "warn"
         self._set_pill(text, pill_colour)
 
         scene = status.scene if not status.scene.empty else self._scene
@@ -782,7 +825,8 @@ class MainWindow(QMainWindow):
         elif status.kind == "nothing":
             detail, detail_colour = status.detail, "warn"
         elif status.kind == "paused":
-            detail = "Barcode edit: scan area and barcode image…" if self._editing else "A dialog is open"
+            detail = {"barcode": "Barcode edit: scan area and barcode image…",
+                      "picture": "Picture edit: how the pictures are saved…"}.get(self._edit_kind, "A dialog is open")
         elif status.kind == "saving":
             detail = "Writing the images to disk…"
         elif status.kind in ("saved",):
@@ -916,7 +960,7 @@ class MainWindow(QMainWindow):
 
     def _on_result(self, result):
         now = time.monotonic()
-        if (result.tuned is not None) != self._editing:
+        if (result.tuned is not None) != (self._edit_kind == "barcode"):
             return   # made for the other mode: Barcode edit began or ended since
         if result.scanned or result.tuned is not None:
             self._result_times.append(now)
@@ -982,7 +1026,7 @@ class MainWindow(QMainWindow):
                                   else f"{how} (every board read)")
         if tick.status.kind == "nothing" and self._shown_shot:
             LOG.info("CAPTURE: %s", tick.status.detail)
-        self._set_reading(self.engine.wants_scans(now), now)
+        self._set_reading(self.engine.wants_scans(now) and self._edit_kind != "picture", now)
         if self.engine.shot != self._shown_shot:
             self._refresh_buttons()
 
@@ -1053,13 +1097,16 @@ class MainWindow(QMainWindow):
             "Scan area": self._scan_area_text(),
             "Capture delay": f"{self.settings['capture_delay_seconds']:.1f} s",
         }
+        if self.picture_look.active:
+            details["Picture"] = f"{self.picture_look.summary()} (the camera's picture is kept as ..._original)"
         LOG.info("Capture: %s; %d boards (%s)%s%s", trigger, len(scene.boards),
                  ", ".join(b.sn or f"#{b.number} not read" for b in scene.boards),
                  f"; problems: {' | '.join(scene.problems)}" if scene.problems else "",
                  f"; ignored: {' | '.join(scene.ignored)}" if scene.ignored else "")
         self.pool.start(SceneSaveTask(self.save_signals, self.settings["output_dir"], scene, frame, panel_mode,
                                       details, self.settings["jpeg_quality"], self.settings["image_format"],
-                                      report=self.report, product=self.profile.name, trigger=trigger))
+                                      report=self.report, product=self.profile.name, trigger=trigger,
+                                      picture=self.picture_look))
 
     def _on_saved(self, saved, title):
         LOG.info("Saved %s attempt %d (%d boards) in %s", title, saved.attempt, len(saved.boards), saved.folder)
@@ -1363,15 +1410,15 @@ class MainWindow(QMainWindow):
     # ---------- scan-area editing ----------
 
     def _toggle_edit(self):
-        if self._editing:
+        if self._edit_kind == "barcode":
             self._finish_edit(True)
-        elif not self._dialog_open:
+        elif self._edit_kind is None and not self._dialog_open:
             self._begin_edit()
 
     def _begin_edit(self):
         """Barcode edit: the scan area, and the barcode image settings with the
         picture shown the way the barcode reader sees it."""
-        self._editing = True
+        self._edit_kind = "barcode"
         self._update_pause()
         self._edit_look = self.profile.look()
         self.engine.reset_observation()
@@ -1400,10 +1447,10 @@ class MainWindow(QMainWindow):
             self.worker.set_tuning(self._edit_look, self.view.working_roi)
 
     def _finish_edit(self, commit):
-        if not self._editing:
+        if self._edit_kind != "barcode":
             return
         box = self.view.end_edit(commit)
-        self._editing = False
+        self._edit_kind = None
         self.feed.set_look(None)
         self.worker.set_tuning(None)
         self.side_stack.setCurrentIndex(0)
@@ -1421,8 +1468,62 @@ class MainWindow(QMainWindow):
         self._refresh_buttons()
 
     def _escape(self):
-        if self._editing:
+        if self._edit_kind == "barcode":
             self._finish_edit(False)
+        elif self._edit_kind == "picture":
+            self._finish_picture_edit(False)
+
+    # ---------- Picture edit ----------
+
+    def _toggle_picture_edit(self):
+        if self._edit_kind == "picture":
+            self._finish_picture_edit(True)
+        elif self._edit_kind is None and not self._dialog_open:
+            self._begin_picture_edit()
+
+    def _begin_picture_edit(self):
+        """Picture edit: the settings for the saved pictures, with the live view
+        showing the picture as it will be saved. Nothing is read or captured
+        meanwhile, so the picture is clear of outlines."""
+        self._edit_kind = "picture"
+        self._update_pause()
+        self._set_reading(False, time.monotonic())
+        self._picture_trial = self.picture_look
+        self._holding_original = False
+        self.picture_panel.set_look(self.picture_look)
+        self.side_stack.setCurrentIndex(2)
+        self.feed.set_picture(self._picture_trial)
+        self._refresh_buttons()
+
+    def _picture_tried(self, look):
+        if self._edit_kind == "picture":
+            self._picture_trial = look
+            if not self._holding_original:
+                self.feed.set_picture(look)
+
+    def _original_held(self, held):
+        """'Hold to see the original': the camera's picture as the ..._original file keeps it."""
+        if self._edit_kind == "picture":
+            self._holding_original = held
+            self.feed.set_picture(picture_mod.PictureLook() if held else self._picture_trial)
+
+    def _finish_picture_edit(self, commit):
+        if self._edit_kind != "picture":
+            return
+        trial = self._picture_trial
+        self._edit_kind = None
+        self._picture_trial = None
+        self._holding_original = False
+        self.feed.set_picture(None)
+        self.side_stack.setCurrentIndex(0)
+        if commit and trial is not None and trial != self.picture_look:
+            self.picture_look = trial
+            LOG.info("Picture edit: the pictures are saved %s", f"with {trial.summary()} (and the camera's own "
+                     "full picture as ..._original)" if trial.active else "as the camera takes them")
+            self._apply_settings({"picture": trial.to_dict()})
+        self.engine.reset_observation()
+        self._update_pause()
+        self._refresh_buttons()
 
     def _apply_scan_area(self, box):
         self.profile.scan_area = box.to_list() if box else None
@@ -1518,6 +1619,8 @@ class MainWindow(QMainWindow):
             self.engine.set_auto(bool(old["auto_detect"]))
             self._set_reading(self.engine.wants_scans(time.monotonic()), time.monotonic())
             self._refresh_buttons()
+        self.picture_look = picture_mod.PictureLook.from_dict(old.get("picture"))
+        self._refresh_buttons()
         self.tracker.stable_reads = max(1, int(old["barcode_stable_reads"]))
         self.tracker.lost_after = old["barcode_lost_reset_seconds"]
         self.view.set_show_codes(bool(old["show_all_barcodes"]))
