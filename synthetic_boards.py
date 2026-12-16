@@ -9,6 +9,8 @@ real label, where the profile's rules must pick the right code.
                  panel code on the rail
   cut_scene()    boards cut and lying separately on a plain background,
                  optionally rotated
+  strip_scene()  narrow strip boards whose white label runs right across
+                 them, edge to edge, on a white tray
 
 Each returns the image and the ground truth (SN, centre, size) so tests can
 check what the app finds.
@@ -116,6 +118,40 @@ def cut_scene(sns, size=(2736, 1824), background=(245, 245, 245), cols=3, angles
         angle = angles[i] if angles is not None else float(rng.uniform(-6, 6))
         cx = size[0] * (i % cols + 0.5) / cols
         cy = size[1] * (i // cols + 0.5) / rows
+        _paste(canvas, board, (cx, cy), angle)
+        truth.append({"sn": sn, "center": (cx, cy), "size": (board.shape[1], board.shape[0]), "angle": angle})
+    return canvas, truth
+
+
+def make_strip(sn, turned=True, length=500, seed=0):
+    """A narrow strip board with its white label right across it, edge to edge:
+    on a white tray the label looks like a gap cutting the board in two.
+    `turned`: label turned 90 degrees (codes read along the strip), else
+    the codes read across it."""
+    label = make_label(sn)
+    if turned:
+        label = cv2.rotate(label, cv2.ROTATE_90_COUNTERCLOCKWISE)
+    lh, lw = label.shape
+    w, h = lw, lh + length
+    board = np.full((h, w, 3), PCB, np.uint8)
+    rng = np.random.default_rng(seed)
+    for _ in range(25):   # components
+        x, y = int(rng.integers(3, w - 24)), int(rng.integers(3, h - 18))
+        shade = int(rng.integers(15, 60))
+        cv2.rectangle(board, (x, y), (x + 20, y + 14), (shade, shade, shade + 6), -1)
+    ly = int(rng.integers(length // 4, 3 * length // 4))
+    board[ly:ly + lh, :] = cv2.cvtColor(label, cv2.COLOR_GRAY2BGR)
+    return board
+
+
+def strip_scene(sns, size=(2736, 1824), background=(245, 245, 245), angles=None, turned=True, seed=1):
+    """Strip boards (make_strip) side by side on a plain tray. Returns (image, truth)."""
+    canvas = np.full((size[1], size[0], 3), background, np.uint8)
+    angles = angles if angles is not None else [0.0] * len(sns)
+    truth = []
+    for i, (sn, angle) in enumerate(zip(sns, angles)):
+        board = make_strip(sn, turned=turned, seed=seed + i)
+        cx, cy = size[0] * (i + 0.5) / len(sns), size[1] / 2
         _paste(canvas, board, (cx, cy), angle)
         truth.append({"sn": sn, "center": (cx, cy), "size": (board.shape[1], board.shape[0]), "angle": angle})
     return canvas, truth

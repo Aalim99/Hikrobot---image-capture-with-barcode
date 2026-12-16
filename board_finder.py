@@ -7,6 +7,10 @@ Used when the boards are already cut (panel mode OFF). No teach step:
      plain colour later.
   2. Foreground = everything clearly different from it. Holes (white labels,
      shiny parts) are filled, small specks removed.
+     A white label running right across a board is the colour of a white
+     tray, so it would cut the board in two (and a third blob of the codes
+     printed on it). Round every code read, the board on either side of the
+     label is joined up again (bridge_codes) before blobs are counted.
   3. A blob holding two or more SN codes is two boards touching: it is split
      with a watershed seeded at the codes.
   4. Blobs far from the typical board size (dust, a cable, a hand) are
@@ -24,16 +28,20 @@ full-frame pixels.
 Joined boards (an uncut panel) are NOT separated here - see board_geometry
 (learned geometry) for that case.
 """
+import math
+
 import cv2
 import numpy as np
 
-from board_geometry import BoardBox
+from board_geometry import BoardBox, code_axis, code_center, code_length
 
 MIN_AREA_FRACTION = 0.0015   # of the picture: anything smaller is not a board
 SIZE_RANGE = (0.35, 2.8)     # accepted area, relative to the typical board
 MAX_AREA_FRACTION = 0.25     # of the picture: a bigger blob is never a board (the background,
                              # wrongly told apart) - even lying wholly in the picture
 LAB_WEIGHTS = (0.6, 1.0, 1.0)   # lighting changes L more than colour
+BRIDGE_ALONG = 1.5           # the part of the picture round a code where a label is bridged,
+BRIDGE_ACROSS = 1.2          # in code lengths: along its reading line and across it
 PAD = 2                      # pixels round a blob's own part of the picture (the watershed
                              # turns the edge of the picture it is given into boundary)
 
@@ -77,6 +85,53 @@ def foreground_mask(image_bgr, tolerance: float = 18.0):
     return cv2.morphologyEx(filled, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (k2, k2)))
 
 
+def bridge_codes(fg, codes, scale):
+    """Fill in the white label under each code read, so a board cut in two
+    by a label across it is one blob again.
+
+    A code's corners say where the label is, not how big it is (a linear
+    code's corners are a thin line along its bars). So round each code a
+    rectangle turned with it (BRIDGE_ALONG x BRIDGE_ACROSS code lengths) is
+    looked at: the foreground in it plus the code itself, wrapped in its
+    convex hull and kept inside that rectangle, becomes foreground. The two
+    halves of a strip board and the codes between them become one straight
+    piece no wider than the board; a label lying inside a board changes
+    nothing (its hole is filled anyway).
+
+    fg     uint8 0/1 mask, changed in place (the preview's size)
+    codes  barcode_scanner.Detection, in full-frame pixels
+    scale  preview size / frame size
+    """
+    h, w = fg.shape
+    for det in codes:
+        cx, cy = (v * scale for v in code_center(det))
+        length = code_length(det) * scale
+        if length < 2:
+            continue
+        axis = code_axis(det) or 0.0
+        size = (length * BRIDGE_ALONG, length * BRIDGE_ACROSS)
+        area = cv2.boxPoints(((cx, cy), size, math.degrees(axis))).astype(np.int32)
+        x0, y0 = max(0, int(area[:, 0].min())), max(0, int(area[:, 1].min()))
+        x1, y1 = min(w, int(area[:, 0].max()) + 1), min(h, int(area[:, 1].max()) + 1)
+        if x1 <= x0 or y1 <= y0:
+            continue
+        region = np.zeros((y1 - y0, x1 - x0), np.uint8)
+        cv2.fillConvexPoly(region, area - (x0, y0), 1)
+        ys, xs = np.nonzero(fg[y0:y1, x0:x1] & region)
+        points = [np.stack([xs, ys], axis=1).astype(np.int32)]
+        if det.corners:
+            points.append((np.asarray(det.corners, np.float64) * scale - (x0, y0)).astype(np.int32))
+        else:
+            left, top, rw, rh = (v * scale for v in det.rect)
+            points.append(np.array([[left, top], [left + rw, top], [left + rw, top + rh], [left, top + rh]],
+                                   np.int32) - (x0, y0))
+        hull = cv2.convexHull(np.concatenate(points))
+        piece = np.zeros_like(region)
+        cv2.fillConvexPoly(piece, hull, 1)
+        fg[y0:y1, x0:x1] |= piece & region
+    return fg
+
+
 def _at_edge(blob, offset, width, height):
     """Whether the blob (its mask, placed at `offset`) touches the edge of a
     width x height picture."""
@@ -98,7 +153,7 @@ def _split_by_seeds(blob, seeds, radius):
     return [((regions == i + 2) & (blob > 0)).astype(np.uint8) for i in range(len(seeds))]
 
 
-def find_separate_boards(image_bgr, scale: float, seeds=(), tolerance: float = 18.0):
+def find_separate_boards(image_bgr, scale: float, seeds=(), tolerance: float = 18.0, codes=()):
     """Board boxes in full-frame pixels.
 
     image_bgr  downscaled picture (e.g. the live preview)
@@ -106,6 +161,8 @@ def find_separate_boards(image_bgr, scale: float, seeds=(), tolerance: float = 1
     seeds      SN code centres in full-frame pixels, ONE per board (used to split
                touching boards - passing every code on a label would split a
                board into pieces)
+    codes      every code read (barcode_scanner.Detection, full-frame pixels):
+               the labels under them are filled in (bridge_codes)
 
     Each blob is worked on in its own part of the picture (its bounding box
     plus PAD), not the whole picture: the same outlines, several times faster.
@@ -117,9 +174,11 @@ def find_separate_boards(image_bgr, scale: float, seeds=(), tolerance: float = 1
     """
     h, w = image_bgr.shape[:2]
     fg = foreground_mask(image_bgr, tolerance)
+    if codes:
+        bridge_codes(fg, codes, scale)
+    radius = max(2, int(min(h, w) * 0.01))     # of a seed's marker
     seeds_small = [(x * scale, y * scale) for x, y in seeds
                    if 0 <= x * scale < w and 0 <= y * scale < h]
-    radius = max(2, int(min(h, w) * 0.01))     # of a seed's marker
 
     count, labels, stats, _ = cv2.connectedComponentsWithStats(fg)
     min_area = MIN_AREA_FRACTION * h * w

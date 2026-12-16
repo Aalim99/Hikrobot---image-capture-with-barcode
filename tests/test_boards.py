@@ -21,7 +21,7 @@ import annotate
 from board_tracker import BoardTracker, with_buffer
 from frame import Frame
 from profiles import Profile, pattern_for
-from synthetic_boards import PCB, _paste, cut_scene, make_board, panel_scene, render_code
+from synthetic_boards import PCB, _paste, cut_scene, make_board, panel_scene, render_code, strip_scene
 
 SNS = [f"1234952{i}" for i in range(6)]
 PREVIEW = 1600
@@ -36,12 +36,13 @@ def preview(image):
     return cv2.resize(image, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA), scale
 
 
-def outlines(image, detections=(), tolerance=18.0):
-    """Board outlines, seeded like the app does: one seed per board = its SN code."""
+def outlines(image, detections=(), tolerance=18.0, seeds=None):
+    """Board outlines, seeded like the app does: one seed per board = its SN
+    code, and every code read passed in (the labels under them are board)."""
     small, scale = preview(image)
-    sn_codes = classify(detections, Profile()).sn
-    seeds = [board_geometry.code_center(d) for d in sn_codes]
-    return board_finder.find_separate_boards(small, scale, seeds, tolerance)
+    if seeds is None:
+        seeds = [board_geometry.code_center(d) for d in classify(detections, Profile()).sn]
+    return board_finder.find_separate_boards(small, scale, seeds, tolerance, codes=detections)
 
 
 def truth_box(t):
@@ -163,6 +164,48 @@ def test_something_big_coming_in_from_the_edge_is_not_a_board():
 def test_a_blob_over_a_quarter_of_the_picture_is_never_a_board():
     image, _ = mixed_tray((2750, 1000), big_size=(1400, 1500))      # 2.1 M px of 7.2 M, wholly inside
     assert len(outlines(image, decode(image))) == 3
+
+
+@pytest.mark.parametrize("turned", [True, False])
+def test_a_white_label_right_across_a_strip_board_does_not_cut_it_in_two(turned):
+    # on a white tray the label is "background": without the codes the
+    # board falls apart into the two ends (and the codes in between)
+    image, truth = strip_scene(SNS[:4], angles=[0, 4, -3, 6], turned=turned)
+    detections = decode(image)
+    assert {d.text for d in detections} >= set(SNS[:4])
+    small, scale = preview(image)
+    seeds = [board_geometry.code_center(d) for d in classify(detections, Profile()).sn]
+    assert len(board_finder.find_separate_boards(small, scale, seeds)) > 4     # what it did before
+    boxes = outlines(image, detections)
+    assert len(boxes) == 4
+    for t in truth:
+        assert iou(truth_box(t), nearest(boxes, t["center"])) > 0.9
+
+
+def test_strip_boards_with_a_label_across_each_get_their_own_sn():
+    image, truth = strip_scene(SNS[:4], angles=[0, 4, -3, 6])
+    read = read_boards(image)
+    assert sorted(b.sn for b in read.scan.boards) == sorted(SNS[:4])
+    for board in read.scan.boards:
+        assert board.box is not None and board.box.contains(board_geometry.code_center(board.sn_code))
+        t = next(t for t in truth if t["sn"] == board.sn)
+        assert iou(truth_box(t), board.box) > 0.9
+
+
+def test_the_same_sn_read_twice_does_not_split_its_board():
+    image, truth = cut_scene(SNS[:3], size=(2000, 1200), cols=3, angles=[0, 3, -3])
+    detections = decode(image)
+    sn = next(d for d in detections if d.text == SNS[1])
+    shift = board_geometry.code_length(sn) * 0.7      # a second scan line further along the bars
+    twice = Detection(sn.text, sn.rect, sn.symbology, tuple((x, y + shift) for x, y in sn.corners))
+    both = detections + [twice]
+    raw = [board_geometry.code_center(d) for d in classify(both, Profile()).sn]
+    assert len(outlines(image, both, seeds=raw)) == 4          # two seeds split the board
+    small, scale = preview(image)
+    boxes = board_reader.BoardReader._outlines(both, small, scale, Profile(panel_enabled=False), None)
+    assert len(boxes) == 3
+    for t in truth:
+        assert iou(truth_box(t), nearest(boxes, t["center"])) > 0.9
 
 
 def touching_boards():

@@ -81,7 +81,7 @@ def reading_order(boards):
     return [b for row in rows_of(boards) for b in row]
 
 
-def _dedupe_sn_codes(codes):
+def dedupe_sn_codes(codes):
     """The same SN read twice in one scan (e.g. two scan lines) counts once."""
     kept = []
     for det in codes:
@@ -130,7 +130,7 @@ def _fill_row_gaps(boards):
 def build_scan(detections, profile, outlines=None, frame_size=(0, 0)) -> PanelScan:
     """One scan's view of the boards; see the module docstring."""
     classified = classify(detections, profile)
-    sn_codes = _dedupe_sn_codes(classified.sn)
+    sn_codes = dedupe_sn_codes(classified.sn)
     boards, strategy, notes = [], "codes", []
 
     if outlines:

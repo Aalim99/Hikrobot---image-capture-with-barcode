@@ -233,7 +233,10 @@ step, and it works on another plain background colour too. A board-sized shape w
 no readable code is still a board, shown as **NOT READ**. So is a **bigger** one lying wholly
 in the picture: boards of several kinds on one tray (e.g. a memory module 4 times the size of
 the labelled strips beside it). A big shape that comes in from the edge of the picture (a
-hand, a cable) is not a board. Tested on boards cut out of
+hand, a cable) is not a board. A white label running right across a narrow board on a
+white tray looks like background, so on its own it would cut the board in two; round every
+code read, the board on both sides of the label is joined up again (tested on synthetic
+strip boards only, not yet on the real camera). Tested on boards cut out of
 a real panel photo and scattered at random angles: every board found, overlap with the
 true outline 99.5%.
 

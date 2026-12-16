@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from barcode_scanner import formats_for, reads_type, read_upright, scan_frame
 from board_finder import find_separate_boards
 from board_geometry import code_center
-from board_layout import build_scan
+from board_layout import build_scan, dedupe_sn_codes
 from board_rules import classify
 
 UPRIGHT_BUDGET_S = 0.25    # per scan, for reading boards turned upright (always at least one board)
@@ -126,9 +126,13 @@ class BoardReader:
     @staticmethod
     def _outlines(detections, preview_bgr, scale, profile, pixels):
         # cut boards on a plain background: every board's outline, seeded by
-        # one code per board (its SN)
-        seeds = [code_center(d) for d in classify(detections, profile).sn]
-        outlines = find_separate_boards(preview_bgr, scale, seeds, profile.background_tolerance)
+        # one code per board (its SN). The same SN read twice in one place
+        # (two scan lines) is one seed: two would split its board in two;
+        # the same SN on two boards (a real duplicate) stays two. Every code
+        # read is passed too: the white label under it is board, not
+        # background (a label right across a strip board would cut it in two).
+        seeds = [code_center(d) for d in dedupe_sn_codes(classify(detections, profile).sn)]
+        outlines = find_separate_boards(preview_bgr, scale, seeds, profile.background_tolerance, codes=detections)
         return [b for b in outlines if _inside(pixels, b.center)] if pixels else outlines
 
     def _read_upright(self, frame, scan, budget, formats=None, look=None):
