@@ -243,12 +243,13 @@ def test_a_day_file_with_older_columns_is_left_alone_and_the_rows_go_to_a_second
     old_columns = [c for c in COLUMNS if not c.startswith("Bottom")]
     path = report_path(out, DAY2)
     path.parent.mkdir(parents=True)
-    old = "﻿" + ",".join(old_columns) + "\r\n" + ",".join(["2026-12-10", "08:00:00"] + ["x"] * (len(old_columns) - 2)) + "\r\n"
-    path.write_text(old, encoding="utf-8", newline="")
+    old = ("\ufeff" + ",".join(old_columns) + "\r\n"
+           + ",".join(["2026-12-10", "08:00:00"] + ["x"] * (len(old_columns) - 2)) + "\r\n").encode("utf-8")
+    path.write_bytes(old)
 
     saved, scene = _capture(out, panel="PANEL-NEW")
     CaptureReport().add(path, rows_for(saved, scene, out, "A", "automatic", DAY2))
-    assert path.read_text(encoding="utf-8", newline="") == old                    # not a byte added
+    assert path.read_bytes() == old                                               # not a byte added
     second = out / "_reports" / "captures_2026-12-10_2.csv"
     assert [r["Panel"] for r in _rows(second)] == ["PANEL-NEW"] * 3 and list(_rows(second)[0]) == list(COLUMNS)
     assert capture_report.writable_path(path) == second                           # and it keeps going there
