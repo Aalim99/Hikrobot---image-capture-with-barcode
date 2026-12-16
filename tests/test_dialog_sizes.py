@@ -56,6 +56,8 @@ DIALOGS = {
     # not demo, no camera connected: the camera card shows its extra note too
     "settings": lambda tmp: SettingsDialog(None, {**config.DEFAULT_SETTINGS, "output_dir": str(tmp)}),
     "settings, alerts tab": lambda tmp: _on_tab(SettingsDialog(None, {**config.DEFAULT_SETTINGS, "output_dir": str(tmp)}), 1),
+    "settings, bottom camera tab": lambda tmp: _on_tab(SettingsDialog(None, {**config.DEFAULT_SETTINGS,
+                                                                            "output_dir": str(tmp)}), 2),
     "profiles": lambda tmp: ProfileDialog(None, ProfileStore(
         [Profile(name="Board A"), Profile(name="Board B", panel_enabled=True)], "Board A", tmp / "profiles.json")),
     "profiles, codes in view": lambda tmp: ProfileDialog(None, ProfileStore(

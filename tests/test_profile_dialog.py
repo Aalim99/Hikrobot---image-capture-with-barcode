@@ -186,3 +186,46 @@ def test_without_codes_in_view_the_row_says_how_to_get_them(dialog):
     assert not dialog.use_code_btn.isEnabled()
     dialog.use_code_btn.click()                   # disabled: nothing changes
     assert dialog.pattern.text() == r"^\d{8}$"
+
+
+# ---------- the bottom camera, per product ----------
+
+def test_each_product_chooses_whether_the_bottom_is_captured(qapp, tmp_path):
+    store = ProfileStore([Profile(name="Top only"), Profile(name="Both sides", capture_bottom=True)],
+                         "Top only", tmp_path / "profiles.json")
+    dialog = ProfileDialog(None, store, bottom_camera="DA222")
+    try:
+        assert not dialog.bottom.isChecked()
+        dialog.list.setCurrentRow(1)
+        assert dialog.bottom.isChecked() and dialog.bottom_note.isHidden()
+        dialog.list.setCurrentRow(0)
+        dialog.bottom.setChecked(True)
+        dialog.save_btn.click()
+        profiles, _ = dialog.result_profiles()
+        assert [p.capture_bottom for p in profiles] == [True, True]
+    finally:
+        dialog.close()
+        dialog.deleteLater()
+        QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+def test_ticking_the_bottom_without_a_bottom_camera_says_where_to_choose_it(qapp, tmp_path):
+    store = ProfileStore([Profile(name="Board A")], "Board A", tmp_path / "profiles.json")
+    dialog = ProfileDialog(None, store)
+    try:
+        dialog.show()
+        assert dialog.bottom_note.isHidden()
+        dialog.bottom.setChecked(True)
+        assert not dialog.bottom_note.isHidden() and "Settings → Bottom camera" in dialog.bottom_note.text()
+    finally:
+        dialog.close()
+        dialog.deleteLater()
+        QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+def test_the_bottom_choice_survives_the_profiles_file(tmp_path):
+    store = ProfileStore([Profile(name="Both sides", capture_bottom=True)], "Both sides", tmp_path / "profiles.json")
+    store.save()
+    again = ProfileStore.load(tmp_path / "profiles.json")
+    assert again.get("Both sides").capture_bottom is True
+    assert Profile.from_dict({"name": "X"}).capture_bottom is False      # profiles from before 2.0

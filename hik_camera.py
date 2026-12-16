@@ -13,6 +13,11 @@ still starts.
 
 The camera streams raw 8-bit Bayer. A background thread keeps only the most
 recent frame; the UI and the barcode scanner read it with latest().
+
+With two cameras (the top one and the bottom one, under the glass) each is a
+HikCamera of its own. `exclude` lists the serials the other camera uses, so
+the top camera's "first one found" never takes the bottom camera, and
+`needs_serial` makes a camera open only the one chosen for it.
 """
 import ctypes
 import os
@@ -243,8 +248,10 @@ def list_devices():
 # ---------- the camera ----------
 
 class HikCamera:
-    def __init__(self, settings: CameraSettings | None = None):
+    def __init__(self, settings: CameraSettings | None = None, exclude=(), needs_serial: str = ""):
         self.settings = settings or CameraSettings()
+        self.exclude = tuple(exclude)     # serials of the other camera: never opened as this one
+        self.needs_serial = needs_serial  # when set, there is no "first one found": this message instead
         self.connected = False
         self.error = None
         self.model = ""
@@ -307,10 +314,20 @@ class HikCamera:
             return self._fail("No Hikrobot USB camera found - check the cable and a blue USB 3.0 port")
 
         wanted = self.settings.serial
-        index = next((i for i, d in enumerate(devices) if d.serial == wanted), None) if wanted else 0
-        if index is None:
-            seen = ", ".join(d.serial for d in devices)
-            return self._fail(f"Camera {wanted} not found (connected: {seen})")
+        seen = ", ".join(d.serial for d in devices)
+        if wanted and wanted in self.exclude:
+            return self._fail(f"Camera {wanted} is already the other camera - choose another one in Settings")
+        if wanted:
+            index = next((i for i, d in enumerate(devices) if d.serial == wanted), None)
+            if index is None:
+                return self._fail(f"Camera {wanted} not found (connected: {seen})")
+        elif self.needs_serial:
+            return self._fail(self.needs_serial)
+        else:
+            index = next((i for i, d in enumerate(devices) if d.serial not in self.exclude), None)
+            if index is None:
+                return self._fail(f"No other Hikrobot USB camera found: {seen} is the other camera - "
+                                  "check the cable and a blue USB 3.0 port")
 
         info = ctypes.cast(device_list.pDeviceInfo[index], ctypes.POINTER(sdk.MV_CC_DEVICE_INFO)).contents
         self.model, self.serial = devices[index].model, devices[index].serial

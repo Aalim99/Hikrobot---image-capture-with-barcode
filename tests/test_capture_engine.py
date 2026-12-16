@@ -461,3 +461,19 @@ def test_switching_auto_detect_back_on_captures_by_itself_again():
     assert not engine.shot and engine.wants_scans(0.0)
     assert watch(engine, 1.0, "SN1").status.kind == "countdown"
     assert sn_of(watch(engine, 2.0, "SN1").capture) == "SN1"
+
+
+def test_a_recheck_changes_the_scene_but_not_how_fresh_the_scan_is():
+    from dataclasses import replace
+    engine = make(delay=2.0)
+    engine.observe(0.0, scene_of(*SIX), raw_detected=True)
+    engine.tick(0.0)
+    held = replace(scene_of(*SIX), problems=("Bottom camera not ready: unplugged",), complete=False)
+    engine.recheck(1.0, held)                                   # the bottom camera went: no new scan
+    assert engine.scene is held and engine.tick(2.5).capture is None
+    assert engine.last_seen_time == 0.0
+    assert engine.tick(6.0).status.kind == "watching"          # still the scan of 0.0: stale by now
+
+    engine.reset_observation()
+    engine.recheck(7.0, scene_of(*SIX))                         # nothing to check again once forgotten
+    assert engine.scene.empty

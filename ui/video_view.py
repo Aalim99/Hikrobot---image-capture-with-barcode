@@ -115,6 +115,8 @@ class VideoView(QWidget):
         self._press = None             # left press outside edit mode: becomes a click or a pan
         self._pan = None               # (last position, start position) while dragging the picture
         self._pan_moved = False
+        self._caption = ""             # which camera this is, top left ("" = none: one camera)
+        self._inset = False            # shown small over the other view: framed, click to swap
 
     # ---------- feeding the view ----------
 
@@ -170,6 +172,22 @@ class VideoView(QWidget):
     def set_show_codes(self, show: bool):
         self._show_codes = show
         self.update()
+
+    def set_caption(self, text: str):
+        """Which camera this is (TOP / BOTTOM), shown top left; "" = none."""
+        if text != self._caption:
+            self._caption = text
+            self.update()
+
+    def set_inset(self, inset: bool):
+        """Shown small over the other camera's view (ui.live_stage): framed."""
+        if inset != self._inset:
+            self._inset = inset
+            self.update()
+
+    @property
+    def frame_size(self):
+        return self._frame_size
 
     # ---------- editing ----------
 
@@ -461,6 +479,7 @@ class VideoView(QWidget):
 
         if self._image is None:
             self._paint_placeholder(painter)
+            self._paint_caption(painter)
             return
 
         rect = self._image_rect()
@@ -479,6 +498,17 @@ class VideoView(QWidget):
         self._paint_detections(painter, rect)
         self._paint_banner(painter, rect)
         self._paint_zoom(painter, rect)
+        self._paint_caption(painter)
+
+    def _paint_caption(self, painter):
+        if self._caption:
+            font = sans(8, 700) if self._inset else sans(9, 700)
+            self._chip(painter, self._caption, 8, 8, "panel_hi", C["text"], border=True, font=font)
+        if self._inset:
+            painter.setClipping(False)
+            painter.setPen(QPen(qcolor("accent"), 2))
+            painter.setBrush(Qt.NoBrush)
+            painter.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 10, 10)
 
     def _paint_image(self, painter, rect, image, frame_rect):
         """Draw `image` (covering `frame_rect` of the frame) - only the part on screen."""

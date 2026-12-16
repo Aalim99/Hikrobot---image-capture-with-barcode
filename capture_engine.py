@@ -130,8 +130,19 @@ class CaptureEngine:
             and now - self.last_seen_time >= self.lost_reset
         ):
             self.last_captured_key = None
+        self._note_problem(now)
 
-        if scene.empty or scene.complete:
+    def recheck(self, now: float, scene: Scene):
+        """The last scan's boards checked again because something outside the
+        scan changed (the bottom camera went or came back): the scene changes,
+        not when the boards were last seen or how fresh the scan is."""
+        if self._observed_at is None:
+            return   # forgotten (reset_observation): nothing to check again
+        self.scene = scene
+        self._note_problem(now)
+
+    def _note_problem(self, now):
+        if self.scene.empty or self.scene.complete:
             self._problem_since = None
         elif self._problem_since is None:
             self._problem_since = now

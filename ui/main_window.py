@@ -41,9 +41,10 @@ from barcode_scanner import BACKEND_NAME
 from board_tracker import BoardTracker, Scene, SceneBoard, with_buffer
 from capture_engine import CaptureEngine
 from capture_session import sanitize_sn
-from hik_camera import CameraSettings
+from hik_camera import CameraSettings, HikCamera
 from profiles import ProfileStore
 from ui.barcode_edit_panel import BarcodeEditPanel
+from ui.live_stage import LiveStage
 from ui.manual_sn_dialog import ManualSnDialog
 from ui.picture_edit_panel import PictureEditPanel
 from ui.profile_dialog import ProfileDialog
@@ -59,6 +60,8 @@ LOG = app_log.get("window")
 
 TICK_MS = 30
 HISTORY_LIMIT = 10
+CHOOSE_BOTTOM = "No bottom camera chosen: choose it in Settings → Bottom camera"
+BOTTOM_STALE_SECONDS = 2.0   # a bottom picture older than this is not "taken together" with the top one
 REPORT_RETRY_MS = 20000   # rows waiting for a report that is open in Excel are retried this often
 STALE_FRAME_SECONDS = 3.0
 SLOW_CAMERA_FPS = 5.0          # a camera delivering fewer frames than this (below its cap) is reported
@@ -174,7 +177,9 @@ def _beep():
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, camera, settings, demo=False, profiles=None):
+    def __init__(self, camera, settings, demo=False, profiles=None, bottom_camera=None):
+        """`bottom_camera`: the camera under the glass (a HikCamera of its own is
+        made when none is given); opened only while the product captures the bottom."""
         super().__init__()
         self.setWindowTitle(f"{APP_NAME} {__version__}")
         self.resize(1440, 900)
@@ -183,6 +188,15 @@ class MainWindow(QMainWindow):
         self.camera = camera
         self.settings = settings
         self.demo = demo
+        bottom = config_module.bottom_settings(settings)
+        if bottom_camera is None:
+            bottom_camera = HikCamera(CameraSettings.from_dict(bottom), needs_serial=CHOOSE_BOTTOM)
+        self.bottom_camera = bottom_camera
+        self._set_exclusions()
+        self._bottom_opening = False
+        self._bottom_have_frame = False
+        self._bottom_connected = None    # last state seen, to log connects / disconnects once
+        self._bottom_problem_seen = None # the bottom camera's problem the scene was last checked with
         if profiles is None:
             profiles = ProfileStore.load(config_module.profiles_path(), legacy_roi=settings.get("roi"))
             profiles.set_active(settings.get("active_profile", ""))
@@ -244,10 +258,15 @@ class MainWindow(QMainWindow):
         self.feed = LiveFeed(camera, self)
         self.feed.pictureReady.connect(self._on_live)
         self.view.viewChanged.connect(lambda area: self.feed.set_view(area))
+        self.bottom_feed = LiveFeed(self.bottom_camera, self)
+        self.bottom_feed.pictureReady.connect(self._on_bottom_live)
+        self.bottom_view.viewChanged.connect(lambda area: self.bottom_feed.set_view(area))
         self._on_zoom(self.view.zoom)
         self._set_reading(self.engine.wants_scans(time.monotonic()), time.monotonic())
         self.worker.start()
         self.feed.start()
+        self.bottom_feed.start()
+        self._sync_bottom()
 
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._tick)
@@ -393,13 +412,13 @@ class MainWindow(QMainWindow):
         bar.addWidget(self.warn_label)
         bar.addStretch()
         zoom_tip = "Mouse wheel = zoom, drag = move the picture, double-click or 0 = whole frame"
-        self.zoom_out_btn = _button("−", "tool", lambda: self.view.zoom_out())
+        self.zoom_out_btn = _button("−", "tool", lambda: self.stage.big.zoom_out())
         self.zoom_label = QLabel("100%")
         self.zoom_label.setObjectName("hint")
         self.zoom_label.setAlignment(Qt.AlignCenter)
         self.zoom_label.setMinimumWidth(46)
-        self.zoom_in_btn = _button("+", "tool", lambda: self.view.zoom_in())
-        self.zoom_fit_btn = _button("Fit", "tool", lambda: self.view.fit())
+        self.zoom_in_btn = _button("+", "tool", lambda: self.stage.big.zoom_in())
+        self.zoom_fit_btn = _button("Fit", "tool", lambda: self.stage.big.fit())
         for widget in (self.zoom_out_btn, self.zoom_label, self.zoom_in_btn, self.zoom_fit_btn):
             widget.setToolTip(zoom_tip)
             bar.addWidget(widget)
@@ -443,8 +462,14 @@ class MainWindow(QMainWindow):
         self.view.editFinished.connect(self._finish_edit)
         self.view.frameClicked.connect(self._on_frame_clicked)
         self.view.panelClicked.connect(self._edit_panel)
-        self.view.zoomChanged.connect(self._on_zoom)
-        layout.addWidget(self.view, 1)
+        self.view.zoomChanged.connect(lambda zoom: self._on_zoom(zoom, self.view))
+        # the bottom camera's view: a small inset in the corner while the product captures the bottom
+        self.bottom_view = VideoView()
+        self.bottom_view.set_caption("BOTTOM")
+        self.bottom_view.zoomChanged.connect(lambda zoom: self._on_zoom(zoom, self.bottom_view))
+        self.stage = LiveStage(self.view, self.bottom_view)
+        self.stage.swapped.connect(self._on_swapped)
+        layout.addWidget(self.stage, 1)
         return card
 
     def _build_barcode_card(self):
@@ -921,14 +946,21 @@ class MainWindow(QMainWindow):
 
     # ---------- the loop ----------
 
-    def _refresh_scene(self, now, raw_detected=True, unreadable=False):
+    def _checked_scene(self):
+        """The tracker's boards with every check applied (SN list, quality,
+        bottom camera) and each problem's alert mode; shown in the live view."""
         scene = self.tracker.scene(self.profile.panel_enabled, self.profile.expected_boards, self.profile.sn_rule())
         scene = with_buffer(scene, self.profile.outline_buffer)
         scene = board_checks.apply(scene, self.sn_list, self.profile.quality_ref, quality_on=True)
+        self._bottom_problem_seen = self._bottom_problem()
+        scene = board_checks.bottom_check(scene, self._bottom_problem_seen)
         self._scene = alerts.apply(scene, self.alert_modes)
         self.view.set_scene(self._scene, self.profile.panel_enabled)
         self._render_boards()
-        self.engine.observe(now, self._scene, raw_detected, unreadable)
+        return self._scene
+
+    def _refresh_scene(self, now, raw_detected=True, unreadable=False):
+        self.engine.observe(now, self._checked_scene(), raw_detected, unreadable)
 
     def _on_live(self, picture):
         """A new live view picture (ui.workers.LiveFeed), as often as the camera
@@ -1007,6 +1039,7 @@ class MainWindow(QMainWindow):
     def _tick(self):
         now = time.monotonic()
         self._log_camera_state()
+        self._show_bottom_state()
         if not self.camera.connected:
             self._have_frame = False
             self.view.show_offline("NO SIGNAL", self.camera.error or "camera not connected")
@@ -1099,6 +1132,7 @@ class MainWindow(QMainWindow):
         }
         if self.picture_look.active:
             details["Picture"] = f"{self.picture_look.summary()} (the camera's picture is kept as ..._original)"
+        bottom = self._bottom_frame(frame, details)
         LOG.info("Capture: %s; %d boards (%s)%s%s", trigger, len(scene.boards),
                  ", ".join(b.sn or f"#{b.number} not read" for b in scene.boards),
                  f"; problems: {' | '.join(scene.problems)}" if scene.problems else "",
@@ -1106,7 +1140,31 @@ class MainWindow(QMainWindow):
         self.pool.start(SceneSaveTask(self.save_signals, self.settings["output_dir"], scene, frame, panel_mode,
                                       details, self.settings["jpeg_quality"], self.settings["image_format"],
                                       report=self.report, product=self.profile.name, trigger=trigger,
-                                      picture=self.picture_look))
+                                      picture=self.picture_look, bottom=bottom, bottom_picture=self.bottom_look))
+
+    @property
+    def bottom_look(self):
+        """Picture edit settings for the bottom camera's pictures."""
+        return picture_mod.PictureLook.from_dict(self.bottom_settings.get("picture"))
+
+    def _bottom_frame(self, top_frame, details):
+        """The bottom camera's picture taken with `top_frame` (its newest one),
+        or None; what it is, or why it is missing, goes into `details`."""
+        if not self.wants_bottom:
+            return None
+        problem = self._bottom_problem()
+        frame = None if problem else self.bottom_camera.latest()
+        if frame is None:
+            details["Bottom"] = f"not captured ({problem or 'no picture'})"
+            LOG.warning("Capture without the bottom picture: %s", problem or "no picture")
+            return None
+        for label, value in self.bottom_camera.details().items():
+            details["Bottom camera" if label == "Camera" else f"Bottom {label[0].lower()}{label[1:]}"] = value
+        details["Bottom taken"] = f"{frame.timestamp - top_frame.timestamp:+.2f} s from the top picture"
+        look = self.bottom_look
+        if look.active:
+            details["Bottom picture"] = f"{look.summary()} (the camera's picture is kept as ..._bottom_original)"
+        return frame
 
     def _on_saved(self, saved, title):
         LOG.info("Saved %s attempt %d (%d boards) in %s", title, saved.attempt, len(saved.boards), saved.folder)
@@ -1276,7 +1334,7 @@ class MainWindow(QMainWindow):
         LOG.info("Single board typed: %s", sn)
         scene = board_checks.apply(Scene((SceneBoard(1, -1, sn, "manual"),), None, "off", (), True, ("", (sn,))),
                                    self.sn_list)
-        scene = alerts.apply(scene, self.alert_modes)
+        scene = alerts.apply(board_checks.bottom_check(scene, self._bottom_problem()), self.alert_modes)
         self.engine.begin_capture(scene.key, time.monotonic())
         self._request_capture(scene, "manual entry", panel_mode=False)
         self.manual_entry.clear()
@@ -1316,9 +1374,107 @@ class MainWindow(QMainWindow):
 
     # ---------- operator input for unread codes ----------
 
-    def _on_zoom(self, zoom):
+    def _on_zoom(self, zoom, view=None):
+        if view is not None and view is not self.stage.big:
+            return                     # the inset never zooms; the label is the big view's
         self.zoom_label.setText(f"{zoom * 100:.0f}%")
         self.zoom_fit_btn.setEnabled(zoom > 1.0 + 1e-6)
+
+    def _on_swapped(self, bottom_big):
+        self._on_zoom(self.stage.big.zoom)
+        LOG.info("Live view: the %s camera is big", "bottom" if bottom_big else "top")
+
+    # ---------- the bottom camera ----------
+
+    @property
+    def bottom_settings(self) -> dict:
+        return config_module.bottom_settings(self.settings)
+
+    @property
+    def wants_bottom(self) -> bool:
+        """The active product captures the bottom camera too."""
+        return bool(self.profile.capture_bottom)
+
+    def _set_exclusions(self):
+        """Neither camera may open the other one's camera."""
+        top_serial, bottom_serial = self.settings.get("camera_serial", ""), self.bottom_settings["camera_serial"]
+        if isinstance(self.camera, HikCamera):
+            self.camera.exclude = (bottom_serial,) if bottom_serial else ()
+        if isinstance(self.bottom_camera, HikCamera):
+            used = top_serial or (self.camera.serial if isinstance(self.camera, HikCamera) else "")
+            self.bottom_camera.exclude = (used,) if used else ()
+
+    def _sync_bottom(self):
+        """Open the bottom camera and show its view for a product that captures
+        the bottom; close it for one that does not."""
+        wanted = self.wants_bottom
+        self.stage.set_dual(wanted)
+        self.view.set_caption("TOP" if wanted else "")
+        if wanted and not self.bottom_camera.connected and not self._bottom_opening:
+            self._bottom_opening = True
+            self.bottom_camera.error = "Connecting to the bottom camera…"
+            QTimer.singleShot(100, self._open_bottom)
+        elif not wanted and self.bottom_camera.connected:
+            self.bottom_camera.close()
+            self._bottom_have_frame = False
+            LOG.info("Bottom camera closed: %s does not capture the bottom", self.profile.name)
+
+    def _open_bottom(self):
+        self._bottom_opening = False
+        if not self.wants_bottom:
+            return
+        self._set_exclusions()
+        if self.bottom_camera.open():
+            LOG.info("Bottom camera: %s", self.bottom_camera.describe())
+            for warning in self.bottom_camera.warnings:
+                LOG.warning("Bottom camera setting not applied: %s", warning)
+        else:
+            LOG.error("Bottom camera: %s", self.bottom_camera.error)
+
+    def _on_bottom_live(self, picture):
+        self.bottom_feed.shown()
+        if not self.stage.dual:
+            return
+        resized = self.bottom_view.frame_size != tuple(picture.frame_size)
+        self._bottom_have_frame = True
+        self.bottom_view.show_frame(picture.rgb, *picture.frame_size)
+        self.bottom_view.show_detail(picture.detail, picture.detail_rect)
+        if resized:
+            self.stage.relayout()
+
+    def _bottom_problem(self):
+        """Why the bottom camera cannot take its picture now ("Bottom camera
+        not ready: ..."), or None - also None for a product without the bottom."""
+        if not self.wants_bottom:
+            return None
+        camera = self.bottom_camera
+        if not camera.connected:
+            return f"Bottom camera not ready: {camera.error or 'not connected'}"
+        frame = camera.latest()
+        if frame is None:
+            return "Bottom camera not ready: no picture from it yet"
+        if time.time() - frame.timestamp > BOTTOM_STALE_SECONDS:
+            return f"Bottom camera not ready: no new picture for {BOTTOM_STALE_SECONDS:.0f} s"
+        return None
+
+    def _show_bottom_state(self):
+        if self._bottom_problem() != self._bottom_problem_seen:
+            # the bottom camera went (or came back) between two scans: hold (or free) the boards now
+            self.engine.recheck(time.monotonic(), self._checked_scene())
+        if not self.stage.dual:
+            return
+        connected = bool(self.bottom_camera.connected)
+        if connected != self._bottom_connected:
+            if connected:
+                LOG.info("Bottom camera connected: %s", self.bottom_camera.describe())
+            elif self._bottom_connected:
+                LOG.warning("Bottom camera disconnected: %s", self.bottom_camera.error or "no reason given")
+            self._bottom_connected = connected
+        if not connected:
+            self._bottom_have_frame = False
+            self.bottom_view.show_offline("NO SIGNAL", self.bottom_camera.error or "bottom camera not connected")
+        elif not self._bottom_have_frame:
+            self.bottom_view.show_offline("STARTING…", "waiting for the first frame")
 
     def _on_frame_clicked(self, x, y):
         if self._editing or self._dialog_open:
@@ -1419,6 +1575,7 @@ class MainWindow(QMainWindow):
         """Barcode edit: the scan area, and the barcode image settings with the
         picture shown the way the barcode reader sees it."""
         self._edit_kind = "barcode"
+        self.stage.set_bottom_big(False)          # the scan area is drawn on the top camera's picture
         self._update_pause()
         self._edit_look = self.profile.look()
         self.engine.reset_observation()
@@ -1486,6 +1643,7 @@ class MainWindow(QMainWindow):
         showing the picture as it will be saved. Nothing is read or captured
         meanwhile, so the picture is clear of outlines."""
         self._edit_kind = "picture"
+        self.stage.set_bottom_big(False)
         self._update_pause()
         self._set_reading(False, time.monotonic())
         self._picture_trial = self.picture_look
@@ -1556,6 +1714,7 @@ class MainWindow(QMainWindow):
         self.view.set_roi(self.roi)
         self._boards_signature = None
         self._before = (None, "")
+        self._sync_bottom()
         self._refresh_scene(time.monotonic(), raw_detected=False)
 
     def _profile_chosen(self, index):
@@ -1578,7 +1737,8 @@ class MainWindow(QMainWindow):
     def _open_profiles(self):
         if self._editing or self._dialog_open:
             return
-        dialog = ProfileDialog(self, self.profiles, codes=self._codes_in_view())
+        dialog = ProfileDialog(self, self.profiles, codes=self._codes_in_view(),
+                               bottom_camera="demo" if self.demo else self.bottom_settings["camera_serial"])
         if self._modal(dialog.exec):
             profiles, active = dialog.result_profiles()
             LOG.info("Profiles edited (%s); active: %s", ", ".join(p.name for p in profiles), active)
@@ -1596,12 +1756,14 @@ class MainWindow(QMainWindow):
     def _open_settings(self):
         if self._editing or self._dialog_open:
             return
-        dialog = SettingsDialog(self, self.settings, demo=self.demo, on_balance_once=self.camera.balance_once)
+        dialog = SettingsDialog(self, self.settings, demo=self.demo, on_balance_once=self.camera.balance_once,
+                                on_balance_bottom=self.bottom_camera.balance_once if self.stage.dual else None)
         if self._modal(dialog.exec):
             self._apply_settings(dialog.values())
 
     def _apply_settings(self, new):
         old = self.settings
+        old_bottom = self.bottom_settings
         device_changed = new.get("camera_serial", old["camera_serial"]) != old["camera_serial"]
         tuning_changed = any(new.get(key, old[key]) != old[key] for key in
                              ("exposure_auto", "exposure_us", "gain_auto", "gain_db", "acquisition_fps",
@@ -1628,17 +1790,48 @@ class MainWindow(QMainWindow):
         self._shown_alert = None
         self._refresh_output_label()
 
+        bottom = self.bottom_settings
+        bottom_device_changed = bottom["camera_serial"] != old_bottom["camera_serial"]
+        bottom_tuning_changed = any(bottom[key] != old_bottom[key] for key in
+                                    ("exposure_auto", "exposure_us", "gain_auto", "gain_db", "acquisition_fps",
+                                     "white_balance", "gamma_override", "gamma"))
+        # the top camera found by itself may be the one now chosen for the bottom: it lets go of it
+        if (bottom_device_changed and not old["camera_serial"] and bottom["camera_serial"]
+                and getattr(self.camera, "serial", "") == bottom["camera_serial"]):
+            device_changed = True
+        self._set_exclusions()
+
         if device_changed:
             self._reconnect()
         elif tuning_changed:
             self.camera.apply_settings(CameraSettings.from_dict(old))
+        if self.stage.dual and bottom_device_changed and not device_changed:
+            self._reconnect_bottom()
+        elif self.stage.dual and bottom_tuning_changed:
+            self.bottom_camera.apply_settings(CameraSettings.from_dict(bottom))
 
     def _reconnect(self):
         LOG.info("Reconnecting the camera")
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
             self._have_frame = False
+            self._set_exclusions()
             self.camera.reconfigure(CameraSettings.from_dict(self.settings))
+        finally:
+            QApplication.restoreOverrideCursor()
+        if self.stage.dual:
+            self._reconnect_bottom()
+
+    def _reconnect_bottom(self):
+        LOG.info("Reconnecting the bottom camera")
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            self._bottom_have_frame = False
+            self._set_exclusions()
+            if self.bottom_camera.reconfigure(CameraSettings.from_dict(self.bottom_settings)):
+                LOG.info("Bottom camera: %s", self.bottom_camera.describe())
+            else:
+                LOG.error("Bottom camera: %s", self.bottom_camera.error)
         finally:
             QApplication.restoreOverrideCursor()
 
@@ -1655,13 +1848,14 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event):
         self.timer.stop()
         self.beep_timer.stop()
-        for thread in (self.feed, self.worker):
+        for thread in (self.feed, self.bottom_feed, self.worker):
             thread.requestInterruption()
-        for thread in (self.feed, self.worker):
+        for thread in (self.feed, self.bottom_feed, self.worker):
             thread.wait(3000)
         self.pool.waitForDone(15000)   # let any image still being written finish
         self.report_timer.stop()
         if self.report.flush():
             self.report.dump_waiting()
         self.camera.close()
+        self.bottom_camera.close()
         super().closeEvent(event)

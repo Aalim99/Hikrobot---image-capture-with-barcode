@@ -43,6 +43,7 @@ def every_problem_the_app_raises():
     ]
     listed = board_checks.apply(tracker_scene([(100, "A1")]), SnList("lot", ["Z9"]))   # not in the list
     scenes.append(listed)
+    scenes.append(board_checks.bottom_check(tracker_scene([(100, "A1")]), "Bottom camera not ready: unplugged"))
     for q in (Quality(2.0, 100.0, 0.05), Quality(20.0, 10.0, 0.0), Quality(20.0, 200.0, 0.05),
               Quality(20.0, 100.0, 0.6)):                                    # blurred, dark, bright, burnt out
         board = SceneBoard(1, 1, "A1", "read", quality=q)
@@ -174,3 +175,15 @@ def test_other_boards_after_an_ignored_gap_are_captured():
                   key=("", ("B1", "A2")))        # board 1 was read before: a different SN is other boards
     engine.observe(3.7, other, True)
     assert engine.tick(3.7).status.kind == "countdown"
+
+
+def test_the_bottom_camera_holds_boards_in_view_only_and_ignore_lets_them_go():
+    ready = tracker_scene([(100, "A1")])
+    assert ready.complete
+    assert board_checks.bottom_check(ready, None) is ready
+    assert board_checks.bottom_check(Scene(), "Bottom camera not ready: unplugged").problems == ()
+    held = board_checks.bottom_check(ready, "Bottom camera not ready: unplugged")
+    assert not held.complete and held.problems == ("Bottom camera not ready: unplugged",)
+    assert held.problems[0].kind == "bottom_not_ready" and held.problems[0].board is None
+    ignored = alerts.apply(held, {"bottom_not_ready": alerts.IGNORE})
+    assert ignored.complete and ignored.ignored == held.problems

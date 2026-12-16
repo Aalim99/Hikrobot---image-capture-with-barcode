@@ -8,6 +8,9 @@ UTF-8 with a BOM, so Excel opens it directly with the right characters.
 Image paths are relative to the output folder, so the folder can be moved or
 shared and the report still points at the right files.
 
+A day file started by an older version (other columns) is left as it is:
+that day's later rows go to captures_YYYY-MM-DD_2.csv.
+
 Excel locks a CSV it has open. Rows that cannot be written then wait in
 memory (CaptureReport.waiting) and go in with the next save, or when the
 window retries; nothing is lost while the app keeps running, and each
@@ -27,7 +30,8 @@ FILE_PREFIX = "captures_"
 SEARCH_LIMIT = 500
 
 COLUMNS = ("Date", "Time", "Product", "Capture", "Panel", "Board No", "SN", "SN source", "In SN list",
-           "Sharpness", "Brightness", "Quality", "Trigger", "Attempt", "Crop image", "Full image", "Problems")
+           "Sharpness", "Brightness", "Quality", "Trigger", "Attempt", "Crop image", "Full image", "Problems",
+           "Bottom image", "Bottom full image")
 
 SOURCE_TEXT = {"read": "read", "manual": "typed", "none": "not read", "conflict": "conflict"}
 
@@ -74,6 +78,8 @@ def board_problems(problems, number) -> list:
 def rows_for(saved, scene, output_dir, product, trigger, when: datetime) -> list:
     """One report row (a list in COLUMNS order) per board of a saved capture."""
     full = _relative(getattr(saved, "full_image", None), output_dir)
+    bottom_full = _relative(getattr(saved, "bottom_image", None), output_dir)
+    bottoms = dict(getattr(saved, "bottom_boards", ()) or ())      # board number -> its bottom crop
     boards = {b.number: b for b in scene.boards}
     rows = []
     for number, sn, path in saved.boards:
@@ -88,6 +94,7 @@ def rows_for(saved, scene, output_dir, product, trigger, when: datetime) -> list
             trigger, saved.attempt, _relative(path, output_dir), full,
             " | ".join(board_problems(scene.problems, number)
                        + [f"{p} (ignored)" for p in board_problems(scene.ignored, number)]),
+            _relative(bottoms.get(number), output_dir), bottom_full,
         ])
     return rows
 
@@ -101,7 +108,30 @@ def _number(quality, name) -> str:
     return "" if value is None else f"{value:.1f}"
 
 
+def _header(path: Path):
+    """The first row of a report file; None when it cannot be read."""
+    try:
+        with open(path, encoding="utf-8-sig", newline="") as handle:
+            return next(csv.reader(handle), [])
+    except (OSError, csv.Error, UnicodeDecodeError):
+        return None
+
+
+def writable_path(path: Path) -> Path:
+    """`path`, or when an older version started it with other columns, the
+    next captures_YYYY-MM-DD_N.csv that has (or will get) today's columns."""
+    candidate, number = path, 2
+    while candidate.exists() and candidate.stat().st_size > 0:
+        header = _header(candidate)
+        if header is None or header == list(COLUMNS):    # unreadable now (Excel): try it, rows wait
+            break
+        candidate = path.with_name(f"{path.stem}_{number}{path.suffix}")
+        number += 1
+    return candidate
+
+
 def _append(path: Path, rows) -> None:
+    path = writable_path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     new = not path.exists() or path.stat().st_size == 0
     # utf-8-sig writes the BOM only at the very start of the file, not on appends
@@ -189,6 +219,11 @@ class ReportHit:
     @property
     def full_image(self):
         return self.path("Full image")
+
+    @property
+    def bottom_image(self):
+        """The board's bottom picture, else the capture's whole bottom picture (None: no bottom)."""
+        return self.path("Bottom image") or self.path("Bottom full image")
 
     @property
     def folder(self):

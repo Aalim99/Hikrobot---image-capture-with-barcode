@@ -28,6 +28,7 @@ import sn_list
 import ui.main_window as main_window_module
 import board_reader
 from barcode_scanner import scan_frame
+from demo_source import DemoBottomCamera
 from frame import BGR, Frame
 from profiles import Profile, ProfileStore
 from roi import Roi
@@ -74,6 +75,7 @@ class StageCamera:
         self.warnings = []
         self.title = "Stage camera"
         self.applied = []
+        self.width, self.height = SIZE
 
     def latest(self):
         now = time.time()
@@ -99,6 +101,27 @@ class StageCamera:
 
     def close(self):
         pass
+
+
+class UnderCamera(DemoBottomCamera):
+    """The bottom camera under the stage camera's glass (the demo's, at its own
+    resolution), counting how often the window opens and closes it."""
+
+    def __init__(self, top):
+        super().__init__(top)
+        self.opened = self.closed = 0
+
+    def open(self):
+        self.opened += 1
+        return super().open()
+
+    def close(self):
+        if self.connected:
+            self.closed += 1
+        super().close()
+
+    def unplug(self, why="Camera stopped responding"):
+        self.connected, self.error = False, why
 
 
 class FakeDialog:
@@ -155,7 +178,7 @@ class Rig:
                       int(rect.top() + frame_y / SIZE[1] * rect.height()))
 
 
-def make_rig(qapp, tmp_path, monkeypatch, profile, **settings_changed):
+def make_rig(qapp, tmp_path, monkeypatch, profile, bottom=False, extra_profiles=(), **settings_changed):
     monkeypatch.setattr(config, "SETTINGS_PATH", tmp_path / "settings.json")
     monkeypatch.setattr(sn_list, "SN_LISTS_DIR", tmp_path / "sn_lists")
     boxes = []
@@ -171,16 +194,21 @@ def make_rig(qapp, tmp_path, monkeypatch, profile, **settings_changed):
     settings.update(output_dir=str(tmp_path / "captures"), capture_delay_seconds=0.3,
                     barcode_lost_reset_seconds=0.6, alert_delay_seconds=0.4, **settings_changed)
     store = ProfileStore.load(tmp_path / "profiles.json")
+    for other in extra_profiles:
+        store.put(other)
     store.put(profile)
     store.set_active(profile.name)
     camera = StageCamera()
-    win = MainWindow(camera, settings, profiles=store)
+    under = UnderCamera(camera) if bottom else None
+    win = MainWindow(camera, settings, profiles=store, bottom_camera=under)
     win.engine.stop()                    # nothing may be captured before a test is ready
     win._refresh_buttons()
     win.resize(1440, 900)
     win.show()
     assert wait_until(lambda: win._have_frame), "the live view never received a frame"
-    return Rig(win, camera, tmp_path, boxes)
+    rig = Rig(win, camera, tmp_path, boxes)
+    rig.under = under
+    return rig
 
 
 @pytest.fixture
@@ -743,9 +771,9 @@ def test_codes_the_profile_does_not_take_are_named_and_one_click_in_profiles_fix
 
     class PickTheSn(ProfileDialog):
         """The operator picks board 1's SN under Codes in view, clicks Use as SN, then Save."""
-        def __init__(self, parent, store, codes=()):
+        def __init__(self, parent, store, codes=(), **kwargs):
             seen["codes"] = list(codes)
-            super().__init__(parent, store, codes=codes)
+            super().__init__(parent, store, codes=codes, **kwargs)
 
         def exec(self):
             index = self.code_pick.findData(SIX[0])
@@ -1462,3 +1490,172 @@ def test_profiles_lists_only_the_codes_read_in_the_last_few_seconds():
                                             ("NEW-1", "Code128"): limit + 1.0})
     assert MainWindow._codes_in_view(holder, now=limit + 2.0) == [("NEW-1", "Code128"), ("NEW-2", "DataMatrix")]
     assert holder._recent_codes == {("NEW-2", "DataMatrix"): 5.0, ("NEW-1", "Code128"): limit + 1.0}
+
+
+# ---------- the bottom camera (under the glass) ----------
+
+@pytest.fixture
+def both_rig(qapp, tmp_path, monkeypatch):
+    rig = make_rig(qapp, tmp_path, monkeypatch, Profile(name="Both sides", panel_enabled=False, capture_bottom=True),
+                   bottom=True, extra_profiles=[Profile(name="Top only", panel_enabled=False)])
+    assert wait_until(lambda: rig.win._bottom_have_frame), "the bottom camera's view never got a frame"
+    yield rig
+    rig.win.close()
+
+
+def test_a_product_without_the_bottom_never_opens_the_bottom_camera(qapp, tmp_path, monkeypatch):
+    rig = make_rig(qapp, tmp_path, monkeypatch, Profile(name="Top only", panel_enabled=False), bottom=True)
+    try:
+        pump(400)
+        win = rig.win
+        assert rig.under.opened == 0 and not win.stage.dual and win.bottom_view.isHidden()
+        assert win.view.geometry() == win.stage.rect() and win.view._caption == ""    # just as before
+    finally:
+        rig.win.close()
+
+
+def test_the_bottom_camera_shows_small_in_the_corner_and_a_click_swaps(both_rig):
+    win, stage = both_rig.win, both_rig.win.stage
+    assert both_rig.under.opened == 1 and stage.dual and not win.bottom_view.isHidden()
+    assert win.view._caption == "TOP" and win.bottom_view._caption == "BOTTOM"
+    assert win.bottom_view.frame_size == (2048, 1536)                     # its own resolution
+    inset = win.bottom_view.geometry()
+    assert abs(inset.width() - stage.width() * 0.28) <= 2 and inset.right() < stage.width() <= inset.right() + 14
+    assert abs(inset.height() - inset.width() * 1536 / 2048) <= 2        # the bottom picture's shape
+    assert win.view.geometry() == stage.rect()
+
+    win.view.zoom_in()
+    assert win.zoom_label.text() != "100%"
+    QTest.mouseClick(win.bottom_view, Qt.LeftButton, pos=QPoint(20, 20))
+    assert stage.bottom_big and win.bottom_view.geometry() == stage.rect()
+    assert win.view.width() < stage.width() / 3 and win.view.zoom == 1.0   # the top: small, whole frame
+    assert win.zoom_label.text() == "100%"                                 # the label follows the big view
+    win.zoom_in_btn.click()
+    assert win.bottom_view.zoom > 1.0 and win.view.zoom == 1.0
+
+    QTest.mouseClick(win.view, Qt.LeftButton, pos=QPoint(20, 20))         # the small top view: swaps back
+    assert not stage.bottom_big and win.view.geometry() == stage.rect() and win.bottom_view.zoom == 1.0
+
+
+def test_choosing_a_product_opens_or_closes_the_bottom_camera(both_rig):
+    win = both_rig.win
+    win._profile_chosen(win.profile_combo.findText("Top only"))           # as the operator picks it
+    assert both_rig.under.closed == 1 and not both_rig.under.connected
+    assert not win.stage.dual and win.bottom_view.isHidden() and win.view._caption == ""
+    win._profile_chosen(win.profile_combo.findText("Both sides"))
+    assert wait_until(lambda: both_rig.under.connected) and both_rig.under.opened == 2
+    assert win.stage.dual
+
+
+def test_barcode_edit_brings_the_top_camera_back_big(both_rig):
+    win = both_rig.win
+    win.stage.swap()
+    assert win.stage.bottom_big
+    win.edit_btn.click()
+    assert win._edit_kind == "barcode" and not win.stage.bottom_big
+    win.edit_btn.click()
+
+
+def test_an_unplugged_bottom_camera_says_so_in_its_view(both_rig):
+    both_rig.under.unplug("Camera stopped responding (unplugged, or the USB link dropped)")
+    assert wait_until(lambda: both_rig.win.bottom_view._offline is not None)
+    assert both_rig.win.bottom_view._offline == ("NO SIGNAL", "Camera stopped responding (unplugged, or the USB "
+                                                              "link dropped)")
+
+
+def test_a_capture_saves_the_bottom_picture_taken_with_the_top_one(both_rig, caplog):
+    caplog.set_level(logging.INFO, logger="barcode")
+    win = both_rig.win
+    image, _ = cut_scene(SIX, size=SIZE, angles=[0] * 6)
+    both_rig.show(image)
+    both_rig.arm()
+    assert wait_until(lambda: win.session_count == 1)
+    batch = both_rig.captures / f"BATCH_{SIX[0]}"
+    bottom = read_image(batch / f"BATCH_{SIX[0]}_attempt_1_bottom.jpg")
+    assert bottom.shape[:2] == (1536, 2048)                                 # the bottom camera's own picture
+    assert not (batch / f"BATCH_{SIX[0]}_attempt_1_bottom_original.jpg").exists()
+    log = (batch / "log.txt").read_text(encoding="utf-8")
+    assert "Bottom camera: Demo bottom camera (synthetic)" in log and "Bottom pixel format: BGR8" in log
+    taken = next(line for line in log.splitlines() if "Bottom taken:" in line)
+    assert abs(float(taken.split(":", 1)[1].split()[0])) < 0.5             # together with the top picture
+    assert f"Bottom image: BATCH_{SIX[0]}_attempt_1_bottom.jpg (2048x1536)" in log
+    assert {r["Bottom full image"] for r in report_rows(both_rig)} == {f"BATCH_{SIX[0]}/BATCH_{SIX[0]}_attempt_1_bottom.jpg"}
+    # the board folders are as before (per-board bottoms come with the calibration)
+    assert sorted(p.name for p in (both_rig.captures / SIX[0]).iterdir()) == [f"{SIX[0]}_attempt_1.jpg", "log.txt"]
+
+
+def test_a_missing_bottom_camera_holds_the_capture_until_capture_anyway_saves_the_top(both_rig, caplog):
+    caplog.set_level(logging.INFO, logger="barcode")
+    win = both_rig.win
+    both_rig.under.unplug("Camera stopped responding (unplugged, or the USB link dropped)")
+    image, _ = cut_scene(SIX, size=SIZE, angles=[0] * 6)
+    both_rig.show(image)
+    both_rig.arm()
+    assert wait_until(lambda: win.alert.isVisible())
+    assert "Bottom camera not ready: Camera stopped responding" in win.alert_text.text()
+    assert ("beep", ()) in both_rig.boxes
+    pump(600)
+    assert both_rig.files() == [], "nothing is saved while the bottom camera is missing"
+
+    win.alert_anyway_btn.click()
+    assert wait_until(lambda: win.session_count == 1)
+    batch = both_rig.captures / f"BATCH_{SIX[0]}"
+    assert (batch / f"BATCH_{SIX[0]}_attempt_1_full.jpg").exists()
+    assert not any("bottom" in p.name for p in both_rig.files())
+    log = (batch / "log.txt").read_text(encoding="utf-8")
+    assert "Bottom: not captured (Bottom camera not ready: Camera stopped responding" in log
+    rows = report_rows(both_rig)
+    assert {r["Bottom full image"] for r in rows} == {""}
+    assert all("Bottom camera not ready" in r["Problems"] for r in rows)
+
+
+def test_the_bottom_camera_coming_back_lets_the_held_boards_go(both_rig):
+    win = both_rig.win
+    both_rig.under.unplug("unplugged")
+    image, _ = cut_scene(SIX, size=SIZE, angles=[0] * 6)
+    both_rig.show(image)
+    both_rig.arm()
+    assert wait_until(lambda: win.alert.isVisible())
+    both_rig.under.open()                                                    # plugged back in
+    assert wait_until(lambda: win.session_count == 1)
+    assert (both_rig.captures / f"BATCH_{SIX[0]}" / f"BATCH_{SIX[0]}_attempt_1_bottom.jpg").exists()
+
+
+def test_bottom_camera_set_to_ignore_captures_the_top_only_and_says_so(both_rig):
+    win = both_rig.win
+    win._apply_settings({"alert_modes": {"bottom_not_ready": alerts.IGNORE}})
+    both_rig.under.unplug("unplugged")
+    image, _ = cut_scene(SIX, size=SIZE, angles=[0] * 6)
+    both_rig.show(image)
+    both_rig.arm()
+    assert wait_until(lambda: win.session_count == 1)
+    assert not any("bottom" in p.name for p in both_rig.files())
+    rows = report_rows(both_rig)
+    assert {r["Trigger"] for r in rows} == {"automatic (ignored: Bottom camera not ready)"}
+    assert "Bottom: not captured (Bottom camera not ready: unplugged)" in \
+        (both_rig.captures / f"BATCH_{SIX[0]}" / "log.txt").read_text(encoding="utf-8")
+
+
+def test_a_product_without_the_bottom_is_never_held_by_the_bottom_camera(cut_rig):
+    win = cut_rig.win
+    assert not win.bottom_camera.connected                       # the real camera class, never opened
+    image, _ = cut_scene(SIX, size=SIZE, angles=[0] * 6)
+    cut_rig.show(image)
+    cut_rig.arm()
+    assert wait_until(lambda: win.session_count == 1)
+    assert not any("bottom" in p.name.lower() for p in cut_rig.files())
+    assert "Bottom" not in (cut_rig.captures / f"BATCH_{SIX[0]}" / "log.txt").read_text(encoding="utf-8")
+
+
+def test_the_bottom_camera_going_holds_the_boards_at_the_next_tick_not_the_next_scan(both_rig):
+    # so a countdown that ends just after the bottom camera went cannot fire without it
+    win = both_rig.win
+    image, _ = cut_scene(SIX, size=SIZE, angles=[0] * 6)
+    both_rig.show(image)
+    both_rig.arm()
+    assert wait_until(lambda: win.session_count == 1)
+    assert win.engine.scene.complete
+    both_rig.under.unplug("unplugged")
+    win._tick()                                   # no event processed in between: no new scan has come
+    assert not win.engine.scene.complete
+    assert "Bottom camera not ready: unplugged" in win.engine.scene.problems

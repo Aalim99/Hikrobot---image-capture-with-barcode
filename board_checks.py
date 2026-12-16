@@ -4,6 +4,9 @@ scene the operator sees (like the outline buffer):
   * not_in_list   the SN (read or typed) is not in the product's SN list
   * blurred, too_dark, too_bright, overexposed
                   the board's picture is not good enough (see quality.py)
+  * bottom_not_ready
+                  the product captures the bottom too, and the bottom
+                  camera cannot take its picture (bottom_check)
 
 A board with an issue is a problem (alerts.Problem, of the issue's kind):
 the scene is not complete, so auto-capture waits and the alert follows after
@@ -61,3 +64,12 @@ def apply(scene, sn_list=None, quality_ref=None, quality_on=False):
         boards.append(board)
     return replace(scene, boards=tuple(boards), problems=scene.problems + tuple(added),
                    complete=scene.complete and not added)
+
+
+def bottom_check(scene, problem):
+    """The scene held while the bottom camera cannot take its picture.
+    `problem` says why ("Bottom camera not ready: ..."); None = it can. An
+    empty view holds nothing."""
+    if problem is None or scene.empty:
+        return scene
+    return replace(scene, problems=scene.problems + (Problem("bottom_not_ready", problem),), complete=False)

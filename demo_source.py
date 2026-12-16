@@ -181,3 +181,103 @@ class DemoCamera:
 
     def close(self):
         pass
+
+
+# ---------- the bottom camera, under the glass ----------
+
+BOTTOM_SIZE = (2048, 1536)    # another resolution than the top one, as a bottom camera with fewer MP
+BOTTOM_TURN_DEGREES = 2.0     # the two cameras are never quite square to each other
+BOTTOM_COVER = 1.06           # the bottom camera sees a little more of the glass than the top one
+
+
+def bottom_mapping(top_size, bottom_size=BOTTOM_SIZE):
+    """3x3 matrix: a top-picture pixel -> where the demo bottom camera sees the
+    same spot of the glass. Seen from below, left and right swap (a mirror);
+    then scaled to the bottom camera's size, turned a little and centred."""
+    tw, th = top_size
+    bw, bh = bottom_size
+    mirror = np.array([[-1.0, 0.0, tw], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
+    centre_top = np.array([[1.0, 0.0, -tw / 2], [0.0, 1.0, -th / 2], [0.0, 0.0, 1.0]])
+    scale = min(bw / tw, bh / th) / BOTTOM_COVER
+    angle = np.deg2rad(BOTTOM_TURN_DEGREES)
+    turn = np.array([[scale * np.cos(angle), -scale * np.sin(angle), 0.0],
+                     [scale * np.sin(angle), scale * np.cos(angle), 0.0], [0.0, 0.0, 1.0]])
+    centre_bottom = np.array([[1.0, 0.0, bw / 2 + bw * 0.01], [0.0, 1.0, bh / 2 - bh * 0.015], [0.0, 0.0, 1.0]])
+    return centre_bottom @ turn @ centre_top @ mirror
+
+
+def underside(top_bgr):
+    """The boards of a top picture as the bottom camera sees them: the same
+    shapes, plain board underneath - the labels (and the parts) are on top.
+    Everything a board encloses (label, parts) is painted board colour."""
+    hsv = cv2.cvtColor(top_bgr, cv2.COLOR_BGR2HSV)
+    green = (hsv[..., 1] > 60).astype(np.uint8)          # board colour (the background is grey or white)
+    outside = 1 - green
+    height, width = green.shape
+    reach = np.zeros((height + 2, width + 2), np.uint8)
+    cv2.floodFill(outside, reach, (0, 0), 2)             # what can be reached from the edge is not a board
+    out = top_bgr.copy()
+    out[outside == 1] = _BOARD                           # enclosed by board: label, parts
+    return out
+
+
+class DemoBottomCamera:
+    """The demo's bottom camera: the boards the top demo camera shows right
+    now, seen from below through the glass (mirrored, labels gone), at another
+    resolution, through bottom_mapping(). Same interface as HikCamera."""
+
+    def __init__(self, top, size=BOTTOM_SIZE):
+        self.top = top
+        self.width, self.height = size
+        self.actual_width, self.actual_height = size
+        self.connected = False          # opened when a product needs it
+        self.error = "not opened"
+        self.warnings = []
+        self.model = "Demo bottom camera"
+        self.serial = "DEMO-BOTTOM"
+        self.pixel_format = BGR
+        self._made = (None, None)       # (top picture it was made from, bottom picture)
+
+    def mapping(self):
+        return bottom_mapping((self.top.width, self.top.height), (self.width, self.height))
+
+    def latest(self):
+        if not self.connected:
+            return None
+        top = self.top.latest()
+        if top is None:
+            return None
+        source, picture = self._made
+        if source is not top.data:
+            corner = tuple(int(c) for c in top.data[2, 2])
+            picture = cv2.warpPerspective(underside(top.data), self.mapping(), (self.width, self.height),
+                                          flags=cv2.INTER_AREA, borderValue=corner)
+            self._made = (top.data, picture)
+        now = time.time()
+        return Frame(picture, BGR, frame_id=int(now * 3), timestamp=now)
+
+    @property
+    def title(self) -> str:
+        return "Demo bottom camera (synthetic)"
+
+    def describe(self) -> str:
+        return f"demo bottom camera, {self.width}x{self.height}"
+
+    def details(self) -> dict:
+        return {"Camera": "Demo bottom camera (synthetic)", "Pixel format": BGR}
+
+    def open(self) -> bool:
+        self.connected, self.error = True, None
+        return True
+
+    def reconfigure(self, settings) -> bool:
+        return self.open()
+
+    def apply_settings(self, settings):
+        pass
+
+    def balance_once(self) -> bool:
+        return self.connected
+
+    def close(self):
+        self.connected, self.error = False, "not opened"

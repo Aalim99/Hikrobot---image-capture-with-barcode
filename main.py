@@ -71,16 +71,19 @@ def main():
     log.info("Barcode decoder: %s", barcode_scanner.backend_description())
 
     profiles = None
+    bottom_camera = None      # the window makes the real one (opened only for products that capture the bottom)
     if args.demo:
-        from demo_source import DemoCamera
+        from demo_source import DemoBottomCamera, DemoCamera
         from profiles import Profile, ProfileStore
 
         camera = DemoCamera(scene=args.demo)
+        bottom_camera = DemoBottomCamera(camera)
         # demo profiles live in their own file, so they never mix with real products
         profiles = ProfileStore.load(config_module.SETTINGS_PATH.with_name("profiles_demo.json"))
         demo_profile = {
             "panel": Profile(name="Demo: panel", sn_pattern=r"^\d{8}$", panel_enabled=True),
-            "cut": Profile(name="Demo: cut boards", sn_pattern=r"^\d{8}$", panel_enabled=False),
+            "cut": Profile(name="Demo: cut boards", sn_pattern=r"^\d{8}$", panel_enabled=False,
+                           capture_bottom=True),
             "single": Profile(name="Demo: single items", board_code="2d", sn_pattern=r"^SN-DEMO-\d{4}$",
                               panel_enabled=False),
         }[args.demo]
@@ -101,7 +104,7 @@ def main():
     app.setFont(sans(10))
     app.setStyleSheet(STYLESHEET)
 
-    window = MainWindow(camera, settings, demo=bool(args.demo), profiles=profiles)
+    window = MainWindow(camera, settings, demo=bool(args.demo), profiles=profiles, bottom_camera=bottom_camera)
     window.show()
 
     if not args.demo:

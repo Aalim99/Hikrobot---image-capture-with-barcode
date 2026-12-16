@@ -101,3 +101,27 @@ def test_scan_area_roundtrips_through_the_file(tmp_path, monkeypatch):
     settings["roi"] = [0.25, 0.3, 0.4, 0.2]
     config.save_settings(settings)
     assert config.load_settings()["roi"] == [0.25, 0.3, 0.4, 0.2]
+
+
+def test_the_bottom_cameras_settings_are_merged_key_by_key(tmp_path, monkeypatch):
+    path = _use_temp_settings(tmp_path, monkeypatch)
+    path.write_text(json.dumps({"bottom_camera": {"camera_serial": "DA222", "exposure_us": 30000.0}}))
+    settings = config.load_settings()
+    bottom = settings["bottom_camera"]
+    assert bottom["camera_serial"] == "DA222" and bottom["exposure_us"] == 30000.0     # kept
+    assert bottom["acquisition_fps"] == 3.0 and bottom["calibration"] is None          # added
+    assert json.loads(path.read_text(encoding="utf-8"))["bottom_camera"] == bottom
+
+
+def test_a_damaged_bottom_camera_block_is_replaced_by_the_defaults(tmp_path, monkeypatch):
+    path = _use_temp_settings(tmp_path, monkeypatch)
+    path.write_text(json.dumps({"bottom_camera": "junk"}))
+    assert config.load_settings()["bottom_camera"] == config.BOTTOM_CAMERA_DEFAULTS
+
+
+def test_each_load_gets_its_own_bottom_camera_settings(tmp_path, monkeypatch):
+    _use_temp_settings(tmp_path, monkeypatch)
+    first = config.load_settings()
+    first["bottom_camera"]["picture"]["sharpen"] = 1.0       # changing one copy...
+    assert config.load_settings()["bottom_camera"]["picture"] == {}          # ...never the defaults
+    assert config.BOTTOM_CAMERA_DEFAULTS["picture"] == {}

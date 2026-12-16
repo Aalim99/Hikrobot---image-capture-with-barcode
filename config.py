@@ -3,7 +3,13 @@
 The file is written whole and then swapped in, so a crash or power cut while
 saving leaves the old file. One that cannot be read anyway is kept as
 settings.json.bak, never overwritten.
+
+"bottom_camera" holds the second camera, under the glass (the products that
+have "Capture the bottom too" use it): its own device, exposure, Picture edit
+settings and calibration. Its keys are merged one by one, so a setting added
+to it later reaches an existing file too.
 """
+import copy
 import json
 import os
 from pathlib import Path
@@ -38,6 +44,28 @@ DEFAULT_SETTINGS = {
     "roi": None,                  # legacy: the scan area now lives in the product profile
 }
 
+BOTTOM_CAMERA_DEFAULTS = {
+    "camera_serial": "",          # must be chosen: the bottom camera is never "the first one found"
+    "exposure_auto": True,
+    "exposure_us": 10000.0,
+    "gain_auto": False,
+    "gain_db": 0.0,
+    "white_balance": "camera",
+    "gamma_override": False,
+    "gamma": 1.0,
+    "acquisition_fps": 3.0,       # still pictures: leaves the USB bandwidth to the top camera
+    "picture": {},                # Picture edit (F4) -> BOTTOM
+    "calibration": None,          # which bottom pixels belong to which board (bottom_calibration.py)
+}
+DEFAULT_SETTINGS["bottom_camera"] = BOTTOM_CAMERA_DEFAULTS
+
+
+def bottom_settings(settings: dict) -> dict:
+    """The bottom camera's settings, every key present (a fresh dict)."""
+    stored = settings.get("bottom_camera")
+    return copy.deepcopy({**BOTTOM_CAMERA_DEFAULTS, **(stored if isinstance(stored, dict) else {})})
+
+
 SETTINGS_PATH = app_dir() / "settings.json"
 
 
@@ -59,6 +87,7 @@ def load_settings() -> dict:
             except OSError:
                 log.warning("%s could not be read (%s): the default settings are used", SETTINGS_PATH, exc)
     merged = {**DEFAULT_SETTINGS, **data}
+    merged["bottom_camera"] = bottom_settings(merged)
     if merged != data:  # don't touch the file when nothing actually changed
         try:
             save_settings(merged)

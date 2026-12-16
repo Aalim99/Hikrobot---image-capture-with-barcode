@@ -328,29 +328,40 @@ class SaveSignals(QObject):
     failed = Signal(str, str)      # message, title
 
 
+def _through(frame, look):
+    """(picture to keep, camera's own picture to keep too or None): `frame`
+    converted like the saved picture, through `look` when it changes anything."""
+    image = frame.bgr(best=True)
+    if look is not None and look.active:
+        return picture_mod.apply(image, look), image
+    return image, None
+
+
 class SceneSaveTask(QRunnable):
     def __init__(self, signals, output_dir, scene, frame, panel_mode, details,
-                 jpeg_quality, image_format="jpg", report=None, product="", trigger="", picture=None):
+                 jpeg_quality, image_format="jpg", report=None, product="", trigger="", picture=None,
+                 bottom=None, bottom_picture=None):
         super().__init__()
         self._signals = signals
         self._args = (output_dir, scene, frame, panel_mode, details, jpeg_quality, image_format)
         self._report = report            # capture_report.CaptureReport, or None for no report
         self._context = (product, trigger)
         self._picture = picture          # picture.PictureLook (Picture edit), or None for the camera's picture
+        self._bottom = bottom            # the bottom camera's Frame, or None (no bottom for this capture)
+        self._bottom_picture = bottom_picture   # its Picture edit settings
 
     def run(self):
         output_dir, scene, frame, panel_mode, details, quality, image_format = self._args
         label = scene.panel or next((b.sn for b in scene.boards if b.sn), "capture")
         when = datetime.now()
         try:
-            image = original = frame.bgr(best=True)
-            if self._picture is not None and self._picture.active:
-                image = picture_mod.apply(original, self._picture)
-            else:
-                original = None      # nothing changed: the picture is the original
+            image, original = _through(frame, self._picture)     # original None: nothing changed
+            bottom, bottom_original = (None, None) if self._bottom is None else \
+                _through(self._bottom, self._bottom_picture)
             saved = save_scene_capture(output_dir, scene, image, panel_mode, details=details,
                                        image_format=image_format, jpeg_quality=quality, when=when,
-                                       original_bgr=original)
+                                       original_bgr=original, bottom_bgr=bottom,
+                                       bottom_original_bgr=bottom_original)
         except Exception as exc:  # OSError (disk/permissions), cv2.error, MemoryError...
             app_log.get("save").exception("Saving %s failed", label)
             self._signals.failed.emit(f"{type(exc).__name__}: {exc}", label)

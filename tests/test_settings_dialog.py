@@ -103,6 +103,7 @@ def test_values_reflect_the_edited_fields(fake, make_dialog):
         "barcode_lost_reset_seconds": 3.0, "barcode_stable_reads": 4,
         "alerts_enabled": False, "alert_sound": True, "alert_delay_seconds": 4.5, "show_all_barcodes": True,
         "alert_modes": {**{kind.key: alerts.ALERT for kind in alerts.KINDS}, "blurred": alerts.IGNORE},
+        "bottom_camera": config.BOTTOM_CAMERA_DEFAULTS,                  # untouched
     }
     assert set(dialog.values()) <= set(config.DEFAULT_SETTINGS)   # nothing unknown leaks into settings.json
 
@@ -168,8 +169,9 @@ def test_demo_mode_leaves_camera_settings_alone(make_dialog):
     assert not dialog.camera_combo.isEnabled() and not dialog.exposure_us.isEnabled()
     assert "camera_serial" not in values and "exposure_us" not in values
     assert values["output_dir"] == config.DEFAULT_SETTINGS["output_dir"]
-    assert "white_balance" not in values and "gamma" not in values
+    assert "white_balance" not in values and "gamma" not in values and "bottom_camera" not in values
     assert not dialog.wb_combo.isEnabled() and not dialog.gamma_override.isEnabled()
+    assert not dialog.bottom_camera.camera_combo.isEnabled() and not dialog.bottom_camera.exposure_us.isEnabled()
     assert values["image_format"] == "jpg"       # saving options still apply in demo mode
 
 
@@ -213,7 +215,7 @@ def test_auto_detect_is_on_by_default_and_owns_the_timing_fields(fake, make_dial
     assert not saved_off.auto_detect.isChecked() and not saved_off.delay.isEnabled()
 
 
-@pytest.mark.parametrize("tab", [0, 1], ids=["general", "alerts"])
+@pytest.mark.parametrize("tab", [0, 1, 2], ids=["general", "alerts", "bottom camera"])
 def test_every_checkbox_label_fits(fake, make_dialog, tab):
     from PySide6.QtWidgets import QCheckBox
 
@@ -222,7 +224,7 @@ def test_every_checkbox_label_fits(fake, make_dialog, tab):
     dialog.show()
     QApplication.processEvents()
     boxes = [b for b in dialog.findChildren(QCheckBox) if b.isVisible()]
-    assert (dialog.show_all if tab == 0 else dialog.alerts_enabled) in boxes
+    assert (dialog.show_all, dialog.alerts_enabled, dialog.bottom_camera.exposure_auto)[tab] in boxes
     cut = [b.text() for b in boxes if b.width() < b.sizeHint().width()]
     assert cut == []
 
@@ -261,3 +263,55 @@ def test_the_old_image_quality_switch_shows_as_ignore(fake, make_dialog):
     dialog = make_dialog(None, settings(quality_check=False))
     assert {dialog.alert_modes[k].currentData() for k in alerts.IMAGE_KINDS} == {alerts.IGNORE}
     assert dialog.alert_modes["sn_not_read"].currentData() == alerts.ALERT
+
+
+# ---------- the Bottom camera tab ----------
+
+def test_the_bottom_camera_is_chosen_by_hand_and_keeps_its_own_settings(fake, make_dialog):
+    fake.FAKE.devices = [("MV-CS200-10UC", "DA111"), ("MV-CS060-10UC", "DA222")]
+    saved = {**config.BOTTOM_CAMERA_DEFAULTS, "camera_serial": "DA222", "exposure_us": 30000.0,
+             "picture": {"sharpen": 1.0}, "calibration": {"error_px": 2.0}}
+    dialog = make_dialog(None, settings(camera_serial="DA111", bottom_camera=saved))
+    bottom = dialog.bottom_camera
+    assert dialog.tabs.tabText(2) == "Bottom camera"
+    assert bottom.camera_combo.itemText(0) == "Not chosen"          # never "the first one found"
+    assert bottom.camera_combo.currentData() == "DA222" and bottom.exposure_us.value() == 30000
+    assert dialog.camera_combo.currentData() == "DA111"             # the top camera's own choice
+
+    bottom.exposure_auto.setChecked(False)
+    bottom.exposure_us.setValue(12000)
+    bottom.fps.setValue(4)
+    values = dialog.values()["bottom_camera"]
+    assert values["camera_serial"] == "DA222" and values["exposure_us"] == 12000.0
+    assert values["acquisition_fps"] == 4.0 and values["exposure_auto"] is False
+    assert values["picture"] == {"sharpen": 1.0} and values["calibration"] == {"error_px": 2.0}   # kept
+    assert dialog.values()["exposure_us"] == config.DEFAULT_SETTINGS["exposure_us"]   # the top's untouched
+
+
+def test_a_new_bottom_camera_starts_slow_and_not_chosen(fake, make_dialog):
+    dialog = make_dialog(None, settings())
+    assert dialog.bottom_camera.camera_combo.currentData() == ""
+    assert dialog.bottom_camera.fps.value() == 3.0
+
+
+def test_one_camera_cannot_be_top_and_bottom(fake, make_dialog):
+    fake.FAKE.devices = [("MV-CS200-10UC", "DA111"), ("MV-CS060-10UC", "DA222")]
+    dialog = make_dialog(None, settings(camera_serial="DA111"))
+    bottom = dialog.bottom_camera
+    bottom.camera_combo.setCurrentIndex(bottom.camera_combo.findData("DA111"))
+    dialog._accept()
+    assert dialog.result() != QDialog.DialogCode.Accepted
+    assert dialog.tabs.currentIndex() == 2 and "top camera already" in bottom.camera_note.text()
+    bottom.camera_combo.setCurrentIndex(bottom.camera_combo.findData("DA222"))
+    dialog._accept()
+    assert dialog.result() == QDialog.DialogCode.Accepted
+
+
+def test_balance_now_asks_the_bottom_camera_for_the_bottom(fake, make_dialog):
+    asked = []
+    dialog = make_dialog(None, settings(), on_balance_once=lambda: asked.append("top") or True,
+                         on_balance_bottom=lambda: asked.append("bottom") or True)
+    dialog.bottom_camera.balance_btn.click()
+    dialog.balance_btn.click()
+    assert asked == ["bottom", "top"]
+    assert not make_dialog(None, settings()).bottom_camera.balance_btn.isEnabled()   # nothing to ask

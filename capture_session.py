@@ -18,6 +18,10 @@ Panel mode OFF (boards already cut):
 With Picture edit settings on (picture.py), every picture is saved through
 them and the camera's own full picture is kept too, as ..._attempt_N_original.
 
+Products that capture the bottom too (the second camera, under the glass)
+add the bottom camera's picture next to _full, as ..._attempt_N_bottom (and
+..._attempt_N_bottom_original with Picture edit settings for the bottom).
+
 Every capture (including the first) is numbered, so a re-scan of the same
 barcode just gets the next attempt number and nothing already on disk is
 ever overwritten. The number is shared across formats, so switching between
@@ -60,7 +64,7 @@ def sanitize_sn(raw_sn: str) -> str:
 
 
 def next_attempt_number(folder: Path, clean_sn: str) -> int:
-    pattern = re.compile(rf"^{re.escape(clean_sn)}_attempt_(\d+)(?:_(?:full|original|labeled|boards))?\.(?:jpg|png|txt)$",
+    pattern = re.compile(rf"^{re.escape(clean_sn)}_attempt_(\d+)(?:_(?:full|original|labeled|boards|bottom|bottom_original))?\.(?:jpg|png|txt)$",
                          re.IGNORECASE)
     numbers = []
     if folder.is_dir():
@@ -146,6 +150,7 @@ class SceneSaved:
     attempt: int
     boards: tuple              # (number, sn or None, saved image path or None)
     full_image: Path | None = None
+    bottom_image: Path | None = None    # the bottom camera's picture, when there is one
 
 
 def _first_sn(scene):
@@ -162,12 +167,16 @@ def save_scene_capture(
     jpeg_quality: int = 95,
     when: datetime | None = None,
     original_bgr=None,
+    bottom_bgr=None,
+    bottom_original_bgr=None,
 ) -> SceneSaved:
     """Write a multi-board capture; see the layouts in the module docstring.
 
     `image_bgr` is the picture as it is kept (through the Picture edit
     settings, if any); `original_bgr`, when given, is the camera's picture
-    before those settings, kept next to it as `..._original`.
+    before those settings, kept next to it as `..._original`. `bottom_bgr`
+    is the bottom camera's picture (None: no bottom), likewise with
+    `bottom_original_bgr`.
 
     Boards without an SN (only possible with 'Capture anyway') are saved as
     NOT_READ. Boards with no outline are listed but get no crop - in panel
@@ -190,6 +199,13 @@ def save_scene_capture(
     _write_atomic(full_path, encode_image(image_bgr, ext, jpeg_quality))
     if original_bgr is not None:
         _write_atomic(folder / f"{stem}_original.{ext}", encode_image(original_bgr, ext, jpeg_quality))
+    bottom_path = None
+    if bottom_bgr is not None:
+        bottom_path = folder / f"{stem}_bottom.{ext}"
+        _write_atomic(bottom_path, encode_image(bottom_bgr, ext, jpeg_quality))
+        if bottom_original_bgr is not None:
+            _write_atomic(folder / f"{stem}_bottom_original.{ext}",
+                          encode_image(bottom_original_bgr, ext, jpeg_quality))
     labeled = annotate.draw_scene(image_bgr, scene)
     _write_atomic(folder / f"{stem}_labeled.{ext}", encode_image(labeled, ext, jpeg_quality))
 
@@ -236,6 +252,8 @@ def save_scene_capture(
            f"Boards: {len(scene.boards)} ({sum(1 for b in scene.boards if b.sn)} with SN)",
            f"Image: {stem}_full.{ext} ({image_bgr.shape[1]}x{image_bgr.shape[0]}, "
            + ("PNG lossless" if ext == "png" else f"JPEG quality {jpeg_quality}") + ")"]
+    if bottom_path is not None:
+        log.append(f"Bottom image: {bottom_path.name} ({bottom_bgr.shape[1]}x{bottom_bgr.shape[0]})")
     for label, value in (details or {}).items():
         log.append(f"{label}: {value}")
     if scene.problems:
@@ -248,4 +266,4 @@ def save_scene_capture(
     with open(folder / "log.txt", "a", encoding="utf-8") as handle:
         handle.write("\n".join(log) + "\n\n")
 
-    return SceneSaved(title, folder, attempt, tuple(saved_boards), full_path)
+    return SceneSaved(title, folder, attempt, tuple(saved_boards), full_path, bottom_path)

@@ -37,8 +37,9 @@ def _note(text=""):
 
 
 class ProfileDialog(QDialog):
-    def __init__(self, parent, store, codes=()):
-        """`codes`: (text, symbology) of the codes read under the camera lately."""
+    def __init__(self, parent, store, codes=(), bottom_camera=""):
+        """`codes`: (text, symbology) of the codes read under the camera lately.
+        `bottom_camera`: the bottom camera chosen in Settings ("" = none yet)."""
         super().__init__(parent)
         self.setWindowTitle("Product profiles")
         self._profiles = [copy.deepcopy(p) for p in store.profiles]
@@ -153,7 +154,16 @@ class ProfileDialog(QDialog):
         self.buffer.setToolTip("Extra space round every board outline, on each side, as a share of the "
                                "board's shorter side. The outline on screen and the saved crop include it.")
         form.addRow("Outline buffer", self.buffer)
+
+        self.bottom = QCheckBox("Capture the bottom too (bottom camera)")
+        self.bottom.setToolTip("Every capture of this product also takes the bottom camera's picture (under the "
+                               "glass), saved next to the top one as ..._bottom.")
+        form.addRow("Bottom", self.bottom)
         right.addLayout(form)
+        self.bottom_note = _note("No bottom camera is chosen yet: choose it in Settings → Bottom camera.")
+        self.bottom_note.setVisible(False)
+        self._bottom_camera = bottom_camera
+        right.addWidget(self.bottom_note)
 
         right.addWidget(_note("Panel OFF (boards already cut): every board's outline is found "
                               "automatically on the plain background. 'Background difference' is how "
@@ -205,6 +215,7 @@ class ProfileDialog(QDialog):
         self.expected.valueChanged.connect(self._changed)
         self.tolerance.valueChanged.connect(self._changed)
         self.buffer.valueChanged.connect(self._changed)
+        self.bottom.toggled.connect(self._changed)
 
         self._refresh_list()
         names = [p.name for p in self._profiles]
@@ -239,6 +250,7 @@ class ProfileDialog(QDialog):
         self.expected.setValue(p.expected_boards)
         self.tolerance.setValue(p.background_tolerance)
         self.buffer.setValue(int(round(p.outline_buffer * 100)))
+        self.bottom.setChecked(p.capture_bottom)
         self._loading = False
         self._changed()
 
@@ -314,6 +326,8 @@ class ProfileDialog(QDialog):
         p.expected_boards = self.expected.value()
         p.background_tolerance = float(self.tolerance.value())
         p.outline_buffer = self.buffer.value() / 100.0
+        p.capture_bottom = self.bottom.isChecked()
+        self.bottom_note.setVisible(p.capture_bottom and not self._bottom_camera)
         self.panel_pattern.setEnabled(p.panel_enabled)
         item = self.list.currentItem()
         if item is not None and p.name:

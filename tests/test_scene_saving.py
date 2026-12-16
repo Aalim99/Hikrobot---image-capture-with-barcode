@@ -129,3 +129,47 @@ def test_the_outline_buffer_is_in_the_crop_on_every_side(tmp_path):
     for strip in (crop[:edge], crop[-edge:], crop[:, :edge], crop[:, -edge:]):
         assert strip.mean() > 200
     assert crop[int(border) + 5: -int(border) - 5, int(border) + 5: -int(border) - 5].mean() < 200
+
+
+# ---------- the bottom camera's picture (products that capture the bottom too) ----------
+
+def test_the_bottom_picture_is_saved_next_to_the_full_one_with_the_same_name(tmp_path):
+    image, truth = cut_scene(SNS, size=(1800, 900), cols=3, angles=[0, 0, 0])
+    bottom = np.full((600, 800, 3), 90, np.uint8)
+    saved = save_scene_capture(str(tmp_path), _scene(truth, panel="P1"), image, panel_mode=True, bottom_bgr=bottom)
+    assert saved.bottom_image == tmp_path / "P1" / "P1_attempt_1_bottom.jpg"
+    assert _read(saved.bottom_image).shape[:2] == (600, 800)          # its own size: the other camera's MP
+    assert not (tmp_path / "P1" / "P1_attempt_1_bottom_original.jpg").exists()
+    assert "Bottom image: P1_attempt_1_bottom.jpg (800x600)" in (tmp_path / "P1" / "log.txt").read_text(encoding="utf-8")
+
+    # the next capture of the same panel is attempt 2 for the top and the bottom alike
+    again = save_scene_capture(str(tmp_path), _scene(truth, panel="P1"), image, panel_mode=True, bottom_bgr=bottom)
+    assert again.attempt == 2 and again.bottom_image.name == "P1_attempt_2_bottom.jpg"
+
+
+def test_cut_boards_get_the_bottom_picture_in_the_batch_folder_with_its_original(tmp_path):
+    image, truth = cut_scene(SNS, size=(1800, 900), cols=3, angles=[0, 0, 0])
+    bottom, camera = np.full((600, 800, 3), 50, np.uint8), np.full((600, 800, 3), 90, np.uint8)
+    saved = save_scene_capture(str(tmp_path), _scene(truth), image, panel_mode=False, image_format="png",
+                               bottom_bgr=bottom, bottom_original_bgr=camera)
+    batch = tmp_path / "BATCH_12349520"
+    assert saved.bottom_image == batch / "BATCH_12349520_attempt_1_bottom.png"
+    assert np.array_equal(_read(batch / "BATCH_12349520_attempt_1_bottom_original.png"), camera)
+    assert np.array_equal(_read(saved.bottom_image), bottom)
+    assert not any("bottom" in p.name for p in (tmp_path / SNS[0]).iterdir())   # per-board bottoms need calibration
+
+
+def test_a_bottom_file_alone_still_counts_for_the_next_attempt(tmp_path):
+    # the top files of attempt 1 moved away by hand: the bottom one is still attempt 1
+    image, truth = cut_scene(SNS[:1], size=(900, 900), cols=1, angles=[0])
+    (tmp_path / "P4").mkdir()
+    (tmp_path / "P4" / "P4_attempt_1_bottom_original.jpg").write_bytes(b"x")
+    assert save_scene_capture(str(tmp_path), _scene(truth, panel="P4"), image, panel_mode=True).attempt == 2
+
+
+def test_without_a_bottom_picture_nothing_about_the_bottom_is_written(tmp_path):
+    image, truth = cut_scene(SNS, size=(1800, 900), cols=3, angles=[0, 0, 0])
+    saved = save_scene_capture(str(tmp_path), _scene(truth, panel="P5"), image, panel_mode=True)
+    assert saved.bottom_image is None
+    assert not any("bottom" in p.name.lower() for p in (tmp_path / "P5").rglob("*"))
+    assert "Bottom" not in (tmp_path / "P5" / "log.txt").read_text(encoding="utf-8")

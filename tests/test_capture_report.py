@@ -215,3 +215,43 @@ def test_search_with_no_reports_or_a_broken_one(tmp_path):
 ])
 def test_board_problems_only_take_that_boards_own(problems, number, expected):
     assert capture_report.board_problems(problems, number) == expected
+
+
+# ---------- the bottom camera's columns, and a day file started by an older version ----------
+
+def test_a_capture_with_the_bottom_names_its_bottom_picture_on_every_row(tmp_path):
+    out = tmp_path / "captures"
+    image, truth = cut_scene(SNS, size=(1500, 700), cols=3, angles=[0, 0, 0])
+    scene = _scene(truth, "PANEL-8")
+    saved = save_scene_capture(str(out), scene, image, panel_mode=True, when=DAY2,
+                               bottom_bgr=image[::2, ::2].copy())
+    CaptureReport().add(report_path(out, DAY2), rows_for(saved, scene, out, "A", "automatic", DAY2))
+    rows = _rows(out / "_reports" / "captures_2026-12-10.csv")
+    assert {r["Bottom full image"] for r in rows} == {"PANEL-8/PANEL-8_attempt_1_bottom.jpg"}
+    assert {r["Bottom image"] for r in rows} == {""}                 # per-board bottoms need calibration
+    hit = search(out, SNS[1]).hits[0]
+    assert hit.bottom_image == out / "PANEL-8" / "PANEL-8_attempt_1_bottom.jpg" and hit.bottom_image.is_file()
+
+    saved, scene = _capture(out, panel="PANEL-9")                    # a product without the bottom
+    CaptureReport().add(report_path(out, DAY2), rows_for(saved, scene, out, "B", "automatic", DAY2))
+    hit = search(out, "PANEL-9").hits[0]
+    assert hit.value("Bottom full image") == "" and hit.bottom_image is None
+
+
+def test_a_day_file_with_older_columns_is_left_alone_and_the_rows_go_to_a_second_file(tmp_path):
+    out = tmp_path / "captures"
+    old_columns = [c for c in COLUMNS if not c.startswith("Bottom")]
+    path = report_path(out, DAY2)
+    path.parent.mkdir(parents=True)
+    old = "﻿" + ",".join(old_columns) + "\r\n" + ",".join(["2026-12-10", "08:00:00"] + ["x"] * (len(old_columns) - 2)) + "\r\n"
+    path.write_text(old, encoding="utf-8", newline="")
+
+    saved, scene = _capture(out, panel="PANEL-NEW")
+    CaptureReport().add(path, rows_for(saved, scene, out, "A", "automatic", DAY2))
+    assert path.read_text(encoding="utf-8", newline="") == old                    # not a byte added
+    second = out / "_reports" / "captures_2026-12-10_2.csv"
+    assert [r["Panel"] for r in _rows(second)] == ["PANEL-NEW"] * 3 and list(_rows(second)[0]) == list(COLUMNS)
+    assert capture_report.writable_path(path) == second                           # and it keeps going there
+
+    # search reads both, the newer file first
+    assert [h.value("Panel") for h in search(out, "").hits] == ["PANEL-NEW"] * 3 + ["x"]

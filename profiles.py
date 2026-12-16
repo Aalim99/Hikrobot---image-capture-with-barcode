@@ -20,6 +20,8 @@ work starts:
   barcode_image    how the picture is adjusted before its barcodes are
                    decoded (invert, sharpen...; see barcode_image.py), set
                    in Barcode edit. None = the camera's picture as it is
+  capture_bottom   the bottom camera (under the glass) is captured with
+                   every capture of this product, saved as ..._bottom
 
 Stored in profiles.json next to the app (per machine, not tracked by git).
 A broken file is kept as profiles.json.bak rather than silently replaced.
@@ -89,6 +91,7 @@ class Profile:
     outline_buffer: float = DEFAULT_OUTLINE_BUFFER   # extra space round each board, x its shorter side
     quality_ref: dict | None = None
     barcode_image: dict | None = None     # barcode_image.Look: a dict of what differs from the default
+    capture_bottom: bool = False          # also capture the bottom camera (under the glass)
     notes: str = field(default="")
 
     # ---- rules ----
@@ -142,6 +145,7 @@ class Profile:
         profile.board_code = profile.board_code if profile.board_code in BOARD_CODES else "1d"
         profile.sn_pattern = str(profile.sn_pattern or "")
         profile.panel_enabled = bool(profile.panel_enabled)
+        profile.capture_bottom = profile.capture_bottom is True
         profile.panel_pattern = str(profile.panel_pattern or "")
         try:
             profile.expected_boards = max(0, int(profile.expected_boards))

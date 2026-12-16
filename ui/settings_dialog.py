@@ -1,8 +1,9 @@
 """Settings dialog. Returns the edited values; the main window applies them.
 
-Two tabs: General (saving, auto-capture, camera) and Alerts (the banner and
+Three tabs: General (saving, auto-capture, camera), Alerts (the banner and
 beep, and what to do about each kind of problem: one row per alerts.KINDS
-entry, so a new kind of alert shows up here by itself).
+entry, so a new kind of alert shows up here by itself) and Bottom camera
+(the second camera, under the glass: settings["bottom_camera"]).
 """
 from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
@@ -28,6 +29,7 @@ from PySide6.QtWidgets import (
 from shiboken6 import isValid
 
 import alerts
+import config
 import hik_camera
 from app_paths import app_dir
 from ui.sizing import fit_to_content
@@ -97,12 +99,12 @@ def _show_mode(combo):
 
 
 class SettingsDialog(QDialog):
-    def __init__(self, parent, settings: dict, demo: bool = False, on_balance_once=None):
+    def __init__(self, parent, settings: dict, demo: bool = False, on_balance_once=None,
+                 on_balance_bottom=None):
         super().__init__(parent)
         self.setWindowTitle("Settings")
         self._settings = settings
         self._demo = demo
-        self._on_balance_once = on_balance_once   # callable -> bool, measures white balance now
 
         root = QVBoxLayout(self)
         root.setContentsMargins(20, 18, 20, 18)
@@ -130,69 +132,17 @@ class SettingsDialog(QDialog):
         self._format_changed()
 
         # ---- camera ----
-        camera, form, camera_box = _section("Camera")
-        self.camera_combo = QComboBox()
-        refresh = QPushButton("Refresh")
-        refresh.setProperty("variant", "ghost")
-        refresh.clicked.connect(self._refresh_cameras)
-        row = _row(self.camera_combo, refresh)
-        row.setStretch(0, 1)
-        form.addRow("Device", row)
-
-        self.exposure_auto = QCheckBox("Auto")
-        self.exposure_us = _spin(20, 800000, float(settings["exposure_us"]), decimals=0, step=500, suffix=" µs")
-        row = _row(self.exposure_auto, self.exposure_us)
-        row.addStretch()
-        form.addRow("Exposure", row)
-
-        self.gain_auto = QCheckBox("Auto")
-        self.gain_db = _spin(0, 48, float(settings["gain_db"]), decimals=1, step=0.5, suffix=" dB")
-        row = _row(self.gain_auto, self.gain_db)
-        row.addStretch()
-        form.addRow("Gain", row)
-
-        self.wb_combo = QComboBox()
-        self.wb_combo.addItem("Camera default (don't change)", "camera")
-        self.wb_combo.addItem("Auto", "auto")
-        self.wb_combo.addItem("Off", "off")
-        self.wb_combo.setCurrentIndex(max(self.wb_combo.findData(settings.get("white_balance", "camera")), 0))
-        self.balance_btn = QPushButton("Balance now")
-        self.balance_btn.setProperty("variant", "ghost")
-        self.balance_btn.setToolTip("Point the camera at a white or grey sheet, then click.")
-        self.balance_btn.clicked.connect(self._balance_now)
-        row = _row(self.wb_combo, self.balance_btn)
-        row.setStretch(0, 1)
-        form.addRow("White balance", row)
-
-        self.gamma_override = QCheckBox("Set")
-        self.gamma = _spin(0.1, 4.0, float(settings.get("gamma", 1.0)), decimals=2, step=0.1)
-        self.gamma_override.setChecked(bool(settings.get("gamma_override", False)))
-        self.gamma.setEnabled(self.gamma_override.isChecked())
-        self.gamma_override.toggled.connect(self.gamma.setEnabled)
-        row = _row(self.gamma_override, self.gamma)
-        row.addStretch()
-        form.addRow("Gamma", row)
-
-        self.fps = _spin(1, 60, float(settings["acquisition_fps"]), decimals=1, step=1, suffix=" fps")
-        form.addRow("Frame rate cap", self.fps)
-        camera_box.addWidget(_note("A full frame from a 20-26 MP camera is 20-26 MB, so ~10 fps is plenty for "
-                                   "reading barcodes and keeps the USB 3.0 link comfortable."))
-        camera_box.addWidget(_note("'Camera default' puts back whatever the camera had when it connected. "
-                                   "Settings a camera does not support are skipped; a warning then appears "
-                                   "next to the camera name."))
-        self.balance_note = _note()
-        self.balance_note.hide()
-        camera_box.addWidget(self.balance_note)
-        self.camera_note = _note()
-        self.camera_note.hide()
-        camera_box.addWidget(self.camera_note)
-
-        self.exposure_auto.setChecked(bool(settings["exposure_auto"]))
-        self.gain_auto.setChecked(bool(settings["gain_auto"]))
-        self.exposure_auto.toggled.connect(lambda on: self.exposure_us.setEnabled(not on))
-        self.gain_auto.toggled.connect(lambda on: self.gain_db.setEnabled(not on))
-        self.exposure_us.setEnabled(not self.exposure_auto.isChecked())
-        self.gain_db.setEnabled(not self.gain_auto.isChecked())
+        top = CameraForm("Camera", settings, none_label="Automatic - first camera found", refit=self._refit,
+                         on_balance_once=on_balance_once, notes=(
+                             "A full frame from a 20-26 MP camera is 20-26 MB, so ~10 fps is plenty for "
+                             "reading barcodes and keeps the USB 3.0 link comfortable.",
+                             "'Camera default' puts back whatever the camera had when it connected. "
+                             "Settings a camera does not support are skipped; a warning then appears "
+                             "next to the camera name."))
+        self.top_camera = top
+        for name in CameraForm.FIELDS:          # the top camera's controls, as before
+            setattr(self, name, getattr(top, name))
+        camera = top.card
 
         # ---- auto capture ----
         auto, form, _ = _section("Auto-capture")
@@ -234,6 +184,7 @@ class SettingsDialog(QDialog):
         self.tabs = QTabWidget()
         self.tabs.addTab(general, "General")
         self.tabs.addTab(self._alerts_tab(settings), "Alerts")
+        self.tabs.addTab(self._bottom_tab(settings, on_balance_bottom), "Bottom camera")
         root.addWidget(self.tabs)
 
         # ---- buttons ----
@@ -254,19 +205,40 @@ class SettingsDialog(QDialog):
         buttons.addWidget(save)
         root.addLayout(buttons)
 
-        if demo:
-            for widget in (self.camera_combo, refresh, self.exposure_auto, self.exposure_us,
-                           self.gain_auto, self.gain_db, self.fps, self.wb_combo, self.balance_btn,
-                           self.gamma_override, self.gamma):
-                widget.setEnabled(False)
-            self.camera_note.setText("Demo mode: the camera is simulated, so camera settings are off.")
-            self.camera_note.show()
-            self.camera_combo.addItem("Demo camera (synthetic)", "")
-        else:
-            self._fill_cameras()
-        if self._on_balance_once is None:
-            self.balance_btn.setEnabled(False)
+        for form in (self.top_camera, self.bottom_camera):
+            if demo:
+                form.simulated()
+            else:
+                form.fill()
         fit_to_content(self, MIN_WIDTH)
+
+    def _bottom_tab(self, settings, on_balance_bottom):
+        page = QWidget()
+        columns = QHBoxLayout(page)
+        columns.setContentsMargins(0, 12, 0, 0)
+        columns.setSpacing(14)
+        self.bottom_camera = CameraForm(
+            "Bottom camera (under the glass)", config.bottom_settings(settings), none_label="Not chosen",
+            refit=self._refit, on_balance_once=on_balance_bottom, notes=(
+                "It only takes still pictures, so 2-5 fps is enough and leaves the USB link to the top camera. "
+                "Give each camera its own USB 3.0 port on a different controller if the PC has one.",))
+        left = QVBoxLayout()
+        left.addWidget(self.bottom_camera.card)
+        left.addStretch()
+
+        how, _, how_box = _section("How it is used")
+        for text in ("Products that have 'Capture the bottom too' (Profiles) capture this camera with every "
+                     "capture: its picture is saved next to the top one, as ..._bottom.",
+                     "The camera is opened only while such a product is chosen.",
+                     "While it is not ready (unplugged, no picture), those captures are held with the alert "
+                     "'Bottom camera not ready' (Alerts tab); Capture anyway saves the top only."):
+            how_box.addWidget(_note(text))
+        right = QVBoxLayout()
+        right.addWidget(how)
+        right.addStretch()
+        columns.addLayout(left, 1)
+        columns.addLayout(right, 1)
+        return page
 
     def _alerts_tab(self, settings):
         page = QWidget()
@@ -350,31 +322,10 @@ class SettingsDialog(QDialog):
         self.jpeg_quality.setEnabled(self.image_format.currentData() == "jpg")
 
     def _balance_now(self):
-        ok = bool(self._on_balance_once and self._on_balance_once())
-        self.balance_note.setText(
-            "White balance measured from what the camera sees now." if ok
-            else "The camera did not accept it (not connected, or not supported by this camera).")
-        self.balance_note.show()
-        QTimer.singleShot(0, self._fit_height)
+        self.top_camera.balance_now()
 
-    def _fill_cameras(self):
-        current = self._settings["camera_serial"]
-        self.camera_combo.clear()
-        self.camera_combo.addItem("Automatic - first camera found", "")
-        try:
-            devices = hik_camera.list_devices()
-            note = "" if devices else "No camera found - check the USB 3.0 cable."
-        except hik_camera.SdkError as exc:
-            devices, note = [], str(exc)
-        self.camera_note.setText(note)
-        self.camera_note.setVisible(bool(note))
-        for device in devices:
-            self.camera_combo.addItem(device.label, device.serial)
-        index = self.camera_combo.findData(current)
-        if index < 0 and current:
-            self.camera_combo.addItem(f"{current}  (not connected)", current)
-            index = self.camera_combo.count() - 1
-        self.camera_combo.setCurrentIndex(max(index, 0))
+    def _refit(self):
+        QTimer.singleShot(0, self._fit_height)   # a note may have appeared
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -388,8 +339,9 @@ class SettingsDialog(QDialog):
         fit_to_content(self, MIN_WIDTH)
 
     def _refresh_cameras(self):
-        self._fill_cameras()
-        QTimer.singleShot(0, self._fit_height)   # a note may have appeared
+        self.top_camera.fill()
+        self.bottom_camera.fill()
+        self._refit()
 
     def _browse(self):
         path = QFileDialog.getExistingDirectory(self, "Choose output folder", self.output_dir.text())
@@ -400,6 +352,11 @@ class SettingsDialog(QDialog):
         if not self.output_dir.text().strip():
             self.output_dir.setFocus()
             self.output_dir.setPlaceholderText("Choose where images are saved")
+            return
+        bottom = self.bottom_camera.camera_combo.currentData()
+        if not self._demo and bottom and bottom == self.camera_combo.currentData():
+            self.tabs.setCurrentIndex(2)
+            self.bottom_camera.say("This is the top camera already: choose the other one for the bottom.")
             return
         self.accept()
 
@@ -420,15 +377,138 @@ class SettingsDialog(QDialog):
             "show_all_barcodes": self.show_all.isChecked(),
         }
         if not self._demo:
-            values.update({
-                "camera_serial": self.camera_combo.currentData() or "",
-                "exposure_auto": self.exposure_auto.isChecked(),
-                "exposure_us": float(self.exposure_us.value()),
-                "gain_auto": self.gain_auto.isChecked(),
-                "gain_db": float(self.gain_db.value()),
-                "white_balance": self.wb_combo.currentData(),
-                "gamma_override": self.gamma_override.isChecked(),
-                "gamma": float(self.gamma.value()),
-                "acquisition_fps": float(self.fps.value()),
-            })
+            values.update(self.top_camera.values())
+            values["bottom_camera"] = {**config.bottom_settings(self._settings), **self.bottom_camera.values()}
         return values
+
+
+class CameraForm:
+    """One camera's controls: device, exposure, gain, white balance, gamma and
+    frame rate, in a card of their own. Built twice: the top camera (General
+    tab) and the bottom camera (Bottom camera tab). `settings` has the
+    settings.json camera keys (camera_serial, exposure_us...)."""
+
+    FIELDS = ("camera_combo", "exposure_auto", "exposure_us", "gain_auto", "gain_db", "wb_combo",
+              "balance_btn", "gamma_override", "gamma", "fps", "camera_note", "balance_note")
+
+    def __init__(self, title, settings, none_label, refit, on_balance_once=None, notes=()):
+        self._settings = settings
+        self._none_label = none_label     # the first choice, serial "": "Automatic..." or "Not chosen"
+        self._refit = refit
+        self._on_balance_once = on_balance_once   # callable -> bool, measures white balance now
+        self.card, form, box = _section(title)
+
+        self.camera_combo = QComboBox()
+        self.refresh = QPushButton("Refresh")
+        self.refresh.setProperty("variant", "ghost")
+        self.refresh.clicked.connect(lambda: (self.fill(), refit()))
+        row = _row(self.camera_combo, self.refresh)
+        row.setStretch(0, 1)
+        form.addRow("Device", row)
+
+        self.exposure_auto = QCheckBox("Auto")
+        self.exposure_us = _spin(20, 800000, float(settings["exposure_us"]), decimals=0, step=500, suffix=" µs")
+        row = _row(self.exposure_auto, self.exposure_us)
+        row.addStretch()
+        form.addRow("Exposure", row)
+
+        self.gain_auto = QCheckBox("Auto")
+        self.gain_db = _spin(0, 48, float(settings["gain_db"]), decimals=1, step=0.5, suffix=" dB")
+        row = _row(self.gain_auto, self.gain_db)
+        row.addStretch()
+        form.addRow("Gain", row)
+
+        self.wb_combo = QComboBox()
+        self.wb_combo.addItem("Camera default (don't change)", "camera")
+        self.wb_combo.addItem("Auto", "auto")
+        self.wb_combo.addItem("Off", "off")
+        self.wb_combo.setCurrentIndex(max(self.wb_combo.findData(settings.get("white_balance", "camera")), 0))
+        self.balance_btn = QPushButton("Balance now")
+        self.balance_btn.setProperty("variant", "ghost")
+        self.balance_btn.setToolTip("Point the camera at a white or grey sheet, then click.")
+        self.balance_btn.clicked.connect(self.balance_now)
+        self.balance_btn.setEnabled(on_balance_once is not None)
+        row = _row(self.wb_combo, self.balance_btn)
+        row.setStretch(0, 1)
+        form.addRow("White balance", row)
+
+        self.gamma_override = QCheckBox("Set")
+        self.gamma = _spin(0.1, 4.0, float(settings.get("gamma", 1.0)), decimals=2, step=0.1)
+        self.gamma_override.setChecked(bool(settings.get("gamma_override", False)))
+        self.gamma.setEnabled(self.gamma_override.isChecked())
+        self.gamma_override.toggled.connect(self.gamma.setEnabled)
+        row = _row(self.gamma_override, self.gamma)
+        row.addStretch()
+        form.addRow("Gamma", row)
+
+        self.fps = _spin(1, 60, float(settings["acquisition_fps"]), decimals=1, step=1, suffix=" fps")
+        form.addRow("Frame rate cap", self.fps)
+        for text in notes:
+            box.addWidget(_note(text))
+        self.balance_note = _note()
+        self.balance_note.hide()
+        box.addWidget(self.balance_note)
+        self.camera_note = _note()
+        self.camera_note.hide()
+        box.addWidget(self.camera_note)
+
+        self.exposure_auto.setChecked(bool(settings["exposure_auto"]))
+        self.gain_auto.setChecked(bool(settings["gain_auto"]))
+        self.exposure_auto.toggled.connect(lambda on: self.exposure_us.setEnabled(not on))
+        self.gain_auto.toggled.connect(lambda on: self.gain_db.setEnabled(not on))
+        self.exposure_us.setEnabled(not self.exposure_auto.isChecked())
+        self.gain_db.setEnabled(not self.gain_auto.isChecked())
+
+    def simulated(self):
+        """Demo mode: the camera is synthetic, so its settings are off."""
+        for widget in (self.camera_combo, self.refresh, self.exposure_auto, self.exposure_us, self.gain_auto,
+                       self.gain_db, self.fps, self.wb_combo, self.balance_btn, self.gamma_override, self.gamma):
+            widget.setEnabled(False)
+        self.say("Demo mode: the camera is simulated, so camera settings are off.")
+        self.camera_combo.addItem("Demo camera (synthetic)", "")
+
+    def say(self, text):
+        self.camera_note.setText(text)
+        self.camera_note.setVisible(bool(text))
+        self._refit()
+
+    def fill(self):
+        """List the cameras connected now; the saved one stays chosen even when unplugged."""
+        current = self._settings["camera_serial"]
+        self.camera_combo.clear()
+        self.camera_combo.addItem(self._none_label, "")
+        try:
+            devices = hik_camera.list_devices()
+            note = "" if devices else "No camera found - check the USB 3.0 cable."
+        except hik_camera.SdkError as exc:
+            devices, note = [], str(exc)
+        self.camera_note.setText(note)
+        self.camera_note.setVisible(bool(note))
+        for device in devices:
+            self.camera_combo.addItem(device.label, device.serial)
+        index = self.camera_combo.findData(current)
+        if index < 0 and current:
+            self.camera_combo.addItem(f"{current}  (not connected)", current)
+            index = self.camera_combo.count() - 1
+        self.camera_combo.setCurrentIndex(max(index, 0))
+
+    def balance_now(self):
+        ok = bool(self._on_balance_once and self._on_balance_once())
+        self.balance_note.setText(
+            "White balance measured from what the camera sees now." if ok
+            else "The camera did not accept it (not connected, or not supported by this camera).")
+        self.balance_note.show()
+        self._refit()
+
+    def values(self) -> dict:
+        return {
+            "camera_serial": self.camera_combo.currentData() or "",
+            "exposure_auto": self.exposure_auto.isChecked(),
+            "exposure_us": float(self.exposure_us.value()),
+            "gain_auto": self.gain_auto.isChecked(),
+            "gain_db": float(self.gain_db.value()),
+            "white_balance": self.wb_combo.currentData(),
+            "gamma_override": self.gamma_override.isChecked(),
+            "gamma": float(self.gamma.value()),
+            "acquisition_fps": float(self.fps.value()),
+        }

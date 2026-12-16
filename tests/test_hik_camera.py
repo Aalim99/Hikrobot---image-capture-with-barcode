@@ -478,3 +478,35 @@ def test_new_settings_come_from_settings_json_keys():
     assert (s.white_balance, s.gamma_override, s.gamma) == ("auto", True, 2.4)
     d = CameraSettings.from_dict({})
     assert (d.white_balance, d.gamma_override, d.gamma) == ("camera", False, 1.0)
+
+
+# ---------- two cameras: top and bottom ----------
+
+def test_the_first_camera_found_is_never_the_other_cameras(fake):
+    fake.FAKE.devices = [("MV-CS200-10UC", "DA111"), ("MV-CS200-10UC", "DA222")]
+    top = HikCamera(CameraSettings(), exclude=("DA111",))
+    try:
+        assert top.open() is True and top.serial == "DA222"
+    finally:
+        top.close()
+
+
+def test_with_only_the_other_camera_connected_nothing_is_opened(fake):
+    fake.FAKE.devices = [("MV-CS200-10UC", "DA111")]
+    top = HikCamera(CameraSettings(), exclude=("DA111",))
+    assert top.open() is False
+    assert "DA111" in top.error and "other camera" in top.error
+    assert not calls(fake, "create")
+
+
+def test_a_camera_that_needs_its_serial_does_not_take_the_first_one(fake):
+    bottom = HikCamera(CameraSettings(), needs_serial="Choose the bottom camera in Settings")
+    assert bottom.open() is False
+    assert bottom.error == "Choose the bottom camera in Settings" and not calls(fake, "create")
+
+
+def test_one_camera_cannot_be_both(fake):
+    fake.FAKE.devices = [("MV-CS200-10UC", "DA111"), ("MV-CS200-10UC", "DA222")]
+    bottom = HikCamera(CameraSettings(serial="DA111"), exclude=("DA111",), needs_serial="choose")
+    assert bottom.open() is False
+    assert "already the other camera" in bottom.error and not calls(fake, "create")

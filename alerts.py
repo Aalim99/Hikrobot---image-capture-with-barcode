@@ -66,6 +66,9 @@ KINDS = (
     Kind("overexposed", "Image overexposed", "Image quality",
          "Much of the board is burnt out (pure white).\nIgnore: captured; the report still says "
          "'overexposed'."),
+    Kind("bottom_not_ready", "Bottom camera not ready", "Cameras",
+         "Only for products with 'Capture the bottom too': the bottom camera is not connected, or has sent "
+         "no picture lately.\nIgnore: captured with the top picture only; the log says the bottom is missing."),
 )
 BY_KEY = {kind.key: kind for kind in KINDS}
 IMAGE_KINDS = tuple(kind.key for kind in KINDS if kind.group == "Image quality")
