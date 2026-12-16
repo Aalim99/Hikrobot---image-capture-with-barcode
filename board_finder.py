@@ -11,7 +11,9 @@ Used when the boards are already cut (panel mode OFF). No teach step:
      with a watershed seeded at the codes.
   4. Blobs far from the typical board size (dust, a cable, a hand) are
      dropped. A board-sized blob with no readable code is still returned -
-     that is how a board with a damaged label gets noticed.
+     that is how a board with a damaged label gets noticed. A blob BIGGER
+     than that lying wholly in the picture is kept too: another, bigger kind
+     of board on the same tray (a hand or a cable comes in from the edge).
 
 Measured on boards cut out of a real panel photo and scattered on white at
 random angles: every board found, IoU 0.995 against the true outline.
@@ -29,6 +31,8 @@ from board_geometry import BoardBox
 
 MIN_AREA_FRACTION = 0.0015   # of the picture: anything smaller is not a board
 SIZE_RANGE = (0.35, 2.8)     # accepted area, relative to the typical board
+MAX_AREA_FRACTION = 0.25     # of the picture: a bigger blob is never a board (the background,
+                             # wrongly told apart) - even lying wholly in the picture
 LAB_WEIGHTS = (0.6, 1.0, 1.0)   # lighting changes L more than colour
 PAD = 2                      # pixels round a blob's own part of the picture (the watershed
                              # turns the edge of the picture it is given into boundary)
@@ -73,6 +77,15 @@ def foreground_mask(image_bgr, tolerance: float = 18.0):
     return cv2.morphologyEx(filled, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (k2, k2)))
 
 
+def _at_edge(blob, offset, width, height):
+    """Whether the blob (its mask, placed at `offset`) touches the edge of a
+    width x height picture."""
+    x0, y0 = offset
+    bh, bw = blob.shape
+    return bool((x0 == 0 and blob[:, 0].any()) or (y0 == 0 and blob[0].any())
+                or (x0 + bw >= width and blob[:, -1].any()) or (y0 + bh >= height and blob[-1].any()))
+
+
 def _split_by_seeds(blob, seeds, radius):
     """Watershed a blob holding several boards, one marker per seed."""
     dist = cv2.distanceTransform(blob, cv2.DIST_L2, 5)
@@ -96,6 +109,11 @@ def find_separate_boards(image_bgr, scale: float, seeds=(), tolerance: float = 1
 
     Each blob is worked on in its own part of the picture (its bounding box
     plus PAD), not the whole picture: the same outlines, several times faster.
+
+    A blob bigger than SIZE_RANGE allows is still a board when it does not
+    touch the edge of the picture (and is under MAX_AREA_FRACTION of it):
+    boards of several sizes on one tray, e.g. a memory module 4 times the
+    area of the labelled strips beside it.
     """
     h, w = image_bgr.shape[:2]
     fg = foreground_mask(image_bgr, tolerance)
@@ -127,7 +145,9 @@ def find_separate_boards(image_bgr, scale: float, seeds=(), tolerance: float = 1
     typical = float(np.median(seeded))
     boxes = []
     for (blob, offset, _), area in zip(blobs, areas):
-        if not (SIZE_RANGE[0] * typical <= area <= SIZE_RANGE[1] * typical):
+        if area < SIZE_RANGE[0] * typical:
+            continue
+        if area > SIZE_RANGE[1] * typical and (area > MAX_AREA_FRACTION * h * w or _at_edge(blob, offset, w, h)):
             continue
         contours, _ = cv2.findContours(blob, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE, offset=offset)
         if not contours:

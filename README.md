@@ -230,7 +230,10 @@ also has its own SN list (see *SN list*).
 the background colour is measured at the edge of the picture, everything clearly
 different is a board, and boards that touch are split at their SN codes. No teach
 step, and it works on another plain background colour too. A board-sized shape with
-no readable code is still a board, shown as **NOT READ**. Tested on boards cut out of
+no readable code is still a board, shown as **NOT READ**. So is a **bigger** one lying wholly
+in the picture: boards of several kinds on one tray (e.g. a memory module 4 times the size of
+the labelled strips beside it). A big shape that comes in from the edge of the picture (a
+hand, a cable) is not a board. Tested on boards cut out of
 a real panel photo and scattered at random angles: every board found, overlap with the
 true outline 99.5%.
 
@@ -835,8 +838,12 @@ e.g. `LIVE · 10 fps · 2.3 scans/s`.
 scan rate.)
 
 **A board is never found (cut boards)**: make sure it lies on the plain background
-inside the picture; lower *Background difference* in the profile. **Shadows or dirt
-become boards**: raise it.
+wholly inside the picture (a board much bigger than the others is only taken when it does
+not touch the edge); lower *Background difference* in the profile. **Shadows or dirt
+become boards**: raise it. **Every outline is one huge shape, or boards' outlines run into
+the table**: the background is measured at the edge of the picture, so dark corners (a lens
+that does not light the whole sensor) or two sheets of a different white make it uneven:
+raise *Background difference* (around 50 for dark corners), or better, one evenly lit sheet.
 
 **Panel boards get no crop**: the product has not been learned yet. Capture that
 product's boards cut once with panel mode OFF; see "Board size learned" in Profiles….
@@ -916,7 +923,7 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
-The suite (672 tests) needs no hardware and no display, and runs on Windows on every
+The suite (675 tests) needs no hardware and no display, and runs on Windows on every
 push (GitHub Actions, before the .exe is built). Board finding, numbering, rules,
 tracking, the capture logic and saving run on synthetic boards drawn by
 `synthetic_boards.py`; the window is driven end to end with a stage camera. The Hikrobot

@@ -21,7 +21,7 @@ import annotate
 from board_tracker import BoardTracker, with_buffer
 from frame import Frame
 from profiles import Profile, pattern_for
-from synthetic_boards import PCB, cut_scene, panel_scene, render_code
+from synthetic_boards import PCB, _paste, cut_scene, make_board, panel_scene, render_code
 
 SNS = [f"1234952{i}" for i in range(6)]
 PREVIEW = 1600
@@ -125,6 +125,44 @@ def test_works_on_other_plain_backgrounds(background):
     image, truth = cut_scene(SNS[:3], background=background, cols=3, angles=[0, 3, -3])
     boxes = outlines(image, decode(image))
     assert len(boxes) == 3
+
+
+def mixed_tray(big_center, big_size=(660, 1000), size=(3600, 2000)):
+    """Three labelled boards and one board of another kind, 4 times their
+    area and with no readable code (like a memory module among strips)."""
+    canvas = np.full((size[1], size[0], 3), 245, np.uint8)
+    truth = []
+    for i, (x, angle) in enumerate([(450, -5), (1100, 3), (1750, 6)]):
+        board = make_board(SNS[i], seed=i + 1)
+        _paste(canvas, board, (x, 1000), angle)
+        truth.append({"sn": SNS[i], "center": (x, 1000), "size": (board.shape[1], board.shape[0]), "angle": angle})
+    big = make_board("12349599", size=big_size, readable=False, seed=9)
+    _paste(canvas, big, big_center, 8)
+    truth.append({"sn": None, "center": big_center, "size": big_size, "angle": 8})
+    return canvas, truth
+
+
+def test_a_bigger_kind_of_board_lying_wholly_in_the_picture_is_found():
+    image, truth = mixed_tray((2800, 1000))
+    detections = decode(image)
+    assert {d.text for d in detections} >= set(SNS[:3])
+    boxes = outlines(image, detections)
+    assert len(boxes) == 4
+    for t in truth:
+        assert iou(truth_box(t), nearest(boxes, t["center"])) > 0.9
+
+
+def test_something_big_coming_in_from_the_edge_is_not_a_board():
+    image, truth = mixed_tray((3450, 1000))      # runs off the right edge, like a hand reaching in
+    boxes = outlines(image, decode(image))
+    assert len(boxes) == 3
+    for t in truth[:3]:
+        assert iou(truth_box(t), nearest(boxes, t["center"])) > 0.9
+
+
+def test_a_blob_over_a_quarter_of_the_picture_is_never_a_board():
+    image, _ = mixed_tray((2750, 1000), big_size=(1400, 1500))      # 2.1 M px of 7.2 M, wholly inside
+    assert len(outlines(image, decode(image))) == 3
 
 
 def touching_boards():
