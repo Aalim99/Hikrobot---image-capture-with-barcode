@@ -104,3 +104,34 @@ def test_searching_again_and_nothing_found(make, tmp_path):
 def test_before_the_first_report_it_says_so(make, tmp_path):
     dialog, _ = make(tmp_path / "captures", "1234")
     assert "No capture reports yet" in dialog.summary.text()
+
+
+def test_open_bottom_opens_the_boards_bottom_and_is_off_without_one(make, tmp_path):
+    import math
+
+    from board_geometry import BoardBox
+    from board_tracker import Scene, SceneBoard
+    from capture_session import save_scene_capture
+    from demo_source import BOTTOM_SIZE, bottom_mapping
+    from synthetic_boards import cut_scene
+
+    out = tmp_path / "captures"
+    _reports(out)                                         # older captures: no bottom
+    image, truth = cut_scene(["12349540"], size=(1500, 700), cols=1, angles=[0])
+    box = BoardBox(truth[0]["center"], truth[0]["size"], math.radians(0))
+    scene = Scene((SceneBoard(1, 1, "12349540", "read", box, truth[0]["center"]),), None, "off", (), True,
+                  ("", ("12349540",)))
+    saved = save_scene_capture(str(out), scene, image, panel_mode=False, when=DAY2,
+                               bottom_bgr=image[::2, ::2].copy(), bottom_mapping=bottom_mapping((1500, 700), BOTTOM_SIZE))
+    CaptureReport().add(report_path(out, DAY2), rows_for(saved, scene, out, "Board C", "automatic", DAY2))
+
+    dialog, opened = make(out, "12349540")
+    dialog.table.selectRow(0)
+    assert dialog.bottom_btn.isEnabled()
+    dialog.bottom_btn.click()
+    assert opened == [out / "12349540" / "12349540_attempt_1_bottom.jpg"] and opened[0].exists()
+
+    dialog.entry.setText("9520")
+    dialog.run_search()
+    dialog.table.selectRow(0)
+    assert not dialog.bottom_btn.isEnabled()

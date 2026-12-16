@@ -85,9 +85,12 @@ class SearchDialog(QDialog):
         self.image_btn.clicked.connect(self.open_image)
         self.full_btn = QPushButton("Open full picture")
         self.full_btn.clicked.connect(self.open_full)
+        self.bottom_btn = QPushButton("Open bottom")
+        self.bottom_btn.setToolTip("The board's bottom (bottom camera), else the whole bottom picture")
+        self.bottom_btn.clicked.connect(self.open_bottom)
         self.folder_btn = QPushButton("Open folder")
         self.folder_btn.clicked.connect(self.open_folder)
-        for button in (self.image_btn, self.full_btn, self.folder_btn):
+        for button in (self.image_btn, self.full_btn, self.bottom_btn, self.folder_btn):
             buttons.addWidget(button)
         buttons.addStretch()
         close = QPushButton("Close")
@@ -142,6 +145,7 @@ class SearchDialog(QDialog):
         hit = self.selected()
         self.image_btn.setEnabled(hit is not None and hit.image is not None)
         self.full_btn.setEnabled(hit is not None and hit.full_image is not None)
+        self.bottom_btn.setEnabled(hit is not None and hit.bottom_image is not None)
         self.folder_btn.setEnabled(hit is not None and hit.folder is not None)
 
     def _open_path(self, path):
@@ -162,6 +166,11 @@ class SearchDialog(QDialog):
         hit = self.selected()
         if hit is not None:
             self._open_path(hit.full_image)
+
+    def open_bottom(self):
+        hit = self.selected()
+        if hit is not None:
+            self._open_path(hit.bottom_image)
 
     def open_folder(self):
         hit = self.selected()

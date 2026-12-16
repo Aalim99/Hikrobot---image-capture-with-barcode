@@ -29,10 +29,12 @@ from PySide6.QtWidgets import (
 from shiboken6 import isValid
 
 import alerts
+import bottom_calibration
 import config
 import hik_camera
 from app_paths import app_dir
 from ui.sizing import fit_to_content
+from ui.theme import C
 
 MIN_WIDTH = 1000
 
@@ -100,7 +102,7 @@ def _show_mode(combo):
 
 class SettingsDialog(QDialog):
     def __init__(self, parent, settings: dict, demo: bool = False, on_balance_once=None,
-                 on_balance_bottom=None):
+                 on_balance_bottom=None, on_calibrate=None):
         super().__init__(parent)
         self.setWindowTitle("Settings")
         self._settings = settings
@@ -184,7 +186,7 @@ class SettingsDialog(QDialog):
         self.tabs = QTabWidget()
         self.tabs.addTab(general, "General")
         self.tabs.addTab(self._alerts_tab(settings), "Alerts")
-        self.tabs.addTab(self._bottom_tab(settings, on_balance_bottom), "Bottom camera")
+        self.tabs.addTab(self._bottom_tab(settings, on_balance_bottom, on_calibrate), "Bottom camera")
         root.addWidget(self.tabs)
 
         # ---- buttons ----
@@ -212,7 +214,7 @@ class SettingsDialog(QDialog):
                 form.fill()
         fit_to_content(self, MIN_WIDTH)
 
-    def _bottom_tab(self, settings, on_balance_bottom):
+    def _bottom_tab(self, settings, on_balance_bottom, on_calibrate):
         page = QWidget()
         columns = QHBoxLayout(page)
         columns.setContentsMargins(0, 12, 0, 0)
@@ -226,6 +228,24 @@ class SettingsDialog(QDialog):
         left.addWidget(self.bottom_camera.card)
         left.addStretch()
 
+        calibration, _, calibration_box = _section("Each board's bottom")
+        self._calibration = config.bottom_settings(settings).get("calibration")
+        self._on_calibrate = on_calibrate       # callable(parent) -> bottom_calibration.Calibration or None
+        self.calibration_status = _note()
+        calibration_box.addWidget(self.calibration_status)
+        self.calibrate_btn = QPushButton("Calibrate…")
+        self.calibrate_btn.setEnabled(on_calibrate is not None and not self._demo)
+        self.calibrate_btn.clicked.connect(self._calibrate)
+        calibration_box.addLayout(_row(self.calibrate_btn, QWidget()))
+        calibration_box.addWidget(_note(
+            "The demo cameras come calibrated." if self._demo else
+            "Put one board on the glass at a few places (corners, middle): the app learns where each board of "
+            "the top picture is in the bottom picture, then saves each board's bottom in its SN folder too "
+            "(..._bottom). Calibrate again after moving a camera." + (
+                "" if on_calibrate is not None else
+                "\nChoose a product that has 'Capture the bottom too' first: the bottom camera is open then.")))
+        self._show_calibration()
+
         how, _, how_box = _section("How it is used")
         for text in ("Products that have 'Capture the bottom too' (Profiles) capture this camera with every "
                      "capture: its picture is saved next to the top one, as ..._bottom.",
@@ -234,11 +254,32 @@ class SettingsDialog(QDialog):
                      "'Bottom camera not ready' (Alerts tab); Capture anyway saves the top only."):
             how_box.addWidget(_note(text))
         right = QVBoxLayout()
+        right.setSpacing(14)
+        right.addWidget(calibration)
         right.addWidget(how)
         right.addStretch()
         columns.addLayout(left, 1)
         columns.addLayout(right, 1)
         return page
+
+    def _show_calibration(self, new=False):
+        calibration = bottom_calibration.Calibration.from_dict(self._calibration)
+        if calibration is None:
+            text = "Not calibrated: only the whole bottom picture is saved, not each board's bottom."
+        else:
+            summary = calibration.summary()
+            text = (f"New: {summary}. Kept when you press Save." if new
+                    else f"{summary[0].upper()}{summary[1:]}.")
+        self.calibration_status.setText(text)
+        self.calibration_status.setStyleSheet(
+            f"color: {C['ok' if calibration is not None and calibration.good else 'warn']};")
+        self._refit()
+
+    def _calibrate(self):
+        result = self._on_calibrate(self) if self._on_calibrate is not None else None
+        if result is not None:
+            self._calibration = result.to_dict()
+            self._show_calibration(new=True)
 
     def _alerts_tab(self, settings):
         page = QWidget()
@@ -378,7 +419,8 @@ class SettingsDialog(QDialog):
         }
         if not self._demo:
             values.update(self.top_camera.values())
-            values["bottom_camera"] = {**config.bottom_settings(self._settings), **self.bottom_camera.values()}
+            values["bottom_camera"] = {**config.bottom_settings(self._settings), **self.bottom_camera.values(),
+                                       "calibration": self._calibration}
         return values
 
 

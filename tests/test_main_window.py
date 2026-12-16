@@ -1579,6 +1579,8 @@ def test_a_capture_saves_the_bottom_picture_taken_with_the_top_one(both_rig, cap
     taken = next(line for line in log.splitlines() if "Bottom taken:" in line)
     assert abs(float(taken.split(":", 1)[1].split()[0])) < 0.5             # together with the top picture
     assert f"Bottom image: BATCH_{SIX[0]}_attempt_1_bottom.jpg (2048x1536)" in log
+    assert "Bottom crops: not made - the bottom camera is not calibrated" in log
+    assert win.bottom_view._scene is None                                   # no outlines without a calibration
     assert {r["Bottom full image"] for r in report_rows(both_rig)} == {f"BATCH_{SIX[0]}/BATCH_{SIX[0]}_attempt_1_bottom.jpg"}
     # the board folders are as before (per-board bottoms come with the calibration)
     assert sorted(p.name for p in (both_rig.captures / SIX[0]).iterdir()) == [f"{SIX[0]}_attempt_1.jpg", "log.txt"]
@@ -1659,3 +1661,93 @@ def test_the_bottom_camera_going_holds_the_boards_at_the_next_tick_not_the_next_
     win._tick()                                   # no event processed in between: no new scan has come
     assert not win.engine.scene.complete
     assert "Bottom camera not ready: unplugged" in win.engine.scene.problems
+
+
+def calibrate(rig):
+    win = rig.win
+    win._apply_settings({"bottom_camera": {**win.bottom_settings, "calibration": rig.under.calibration().to_dict()}})
+
+
+def test_with_a_calibration_each_board_gets_its_bottom_and_the_bottom_view_shows_the_boards(both_rig):
+    import bottom_calibration as bc
+    win = both_rig.win
+    calibrate(both_rig)
+    assert config.load_settings()["bottom_camera"]["calibration"]["made"] == "demo"     # stored
+    image, truth = cut_scene(SIX, size=SIZE, angles=[0, 5, -5, 10, 0, -10])
+    both_rig.show(image)
+    both_rig.arm()
+    assert wait_until(lambda: win.session_count == 1)
+    for sn in SIX:
+        bottom = read_image(both_rig.captures / sn / f"{sn}_attempt_1_bottom.jpg")
+        assert bottom is not None and bottom.shape[0] > bottom.shape[1]       # upright, like the top crop
+    log = (both_rig.captures / f"BATCH_{SIX[0]}" / "log.txt").read_text(encoding="utf-8")
+    assert "Bottom crops: calibrated demo: 5 places, error 0.0 px" in log
+    assert [r["Bottom image"] for r in report_rows(both_rig)] == [f"{sn}/{sn}_attempt_1_bottom.jpg" for sn in SIX]
+
+    shown = {b.sn: b for b in win.bottom_view._scene.boards}
+    assert set(shown) == set(SIX) and win.bottom_view._scene.panel is None
+    for t in truth:
+        where = bc.to_bottom(both_rig.under.mapping(), [t["center"]])[0]
+        assert np.hypot(*(np.array(shown[t["sn"]].box.center) - where)) < 12    # on the board in the bottom picture
+
+
+def test_a_calibration_for_other_cameras_makes_no_crops_and_says_why_once(both_rig, caplog):
+    caplog.set_level(logging.INFO, logger="barcode")
+    win = both_rig.win
+    other = both_rig.under.calibration().to_dict()
+    other["bottom_size"] = [2448, 2048]
+    win._apply_settings({"bottom_camera": {**win.bottom_settings, "calibration": other}})
+    for attempt in (1, 2):
+        image, _ = cut_scene(SIX, size=SIZE, angles=[0] * 6)
+        both_rig.show(image)
+        both_rig.arm()
+        assert wait_until(lambda: win.session_count == attempt)
+        if attempt == 1:
+            both_rig.show(None)
+            pump(900)                                                          # boards taken away
+    assert not any(p.name.endswith("_attempt_1_bottom.jpg") and p.parent.name in SIX for p in both_rig.files())
+    log = (both_rig.captures / f"BATCH_{SIX[0]}" / "log.txt").read_text(encoding="utf-8")
+    assert "Bottom crops: not made - calibrated for 2000x1400 (top) and 2448x2048 (bottom) pictures" in log
+    warned = [r for r in caplog.records if "Bottom crops of each board are not made" in r.getMessage()]
+    assert len(warned) == 1
+    assert win.bottom_view._scene is None
+
+
+def test_calibrate_from_settings_opens_with_both_cameras(both_rig, monkeypatch):
+    win = both_rig.win
+    seen = {}
+
+    class FakeCalibrate:
+        Accepted = 1
+
+        def __init__(self, parent, top, bottom, tolerance, current=None):
+            seen.update(parent=parent, top=top, bottom=bottom, tolerance=tolerance, current=current)
+            self.calibration = both_rig.under.calibration()
+
+        def exec(self):
+            return 1
+
+    monkeypatch.setattr(main_window_module, "CalibrateDialog", FakeCalibrate)
+    result = win._calibrate("settings dialog")
+    assert seen == {"parent": "settings dialog", "top": both_rig.camera, "bottom": both_rig.under,
+                    "tolerance": win.profile.background_tolerance, "current": None}
+    assert result is not None and result.made == "demo"
+
+
+def test_settings_can_calibrate_only_while_the_bottom_camera_is_open(both_rig, monkeypatch):
+    win = both_rig.win
+    given = []
+
+    class Settings:
+        def __init__(self, parent, settings, **kwargs):
+            given.append(kwargs)
+
+        def exec(self):
+            return 0
+
+    monkeypatch.setattr(main_window_module, "SettingsDialog", Settings)
+    win._open_settings()
+    assert given[-1]["on_calibrate"] == win._calibrate
+    win._profile_chosen(win.profile_combo.findText("Top only"))
+    win._open_settings()
+    assert given[-1]["on_calibrate"] is None and given[-1]["on_balance_bottom"] is None

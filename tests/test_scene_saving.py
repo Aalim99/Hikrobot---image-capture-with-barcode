@@ -173,3 +173,57 @@ def test_without_a_bottom_picture_nothing_about_the_bottom_is_written(tmp_path):
     assert saved.bottom_image is None
     assert not any("bottom" in p.name.lower() for p in (tmp_path / "P5").rglob("*"))
     assert "Bottom" not in (tmp_path / "P5" / "log.txt").read_text(encoding="utf-8")
+
+
+def _bottom_of(image):
+    """The demo bottom camera's picture of `image` (mirrored, other size) and its true mapping."""
+    from demo_source import BOTTOM_SIZE, bottom_mapping, underside
+    h = bottom_mapping((image.shape[1], image.shape[0]), BOTTOM_SIZE)
+    return cv2.warpPerspective(underside(image), h, BOTTOM_SIZE, borderValue=(200, 200, 200)), h
+
+
+def _is_board(image):
+    b, g, r = (float(v) for v in image.reshape(-1, 3).mean(axis=0))
+    return g > r + 25 and g > b + 25                     # board green, not the background around it
+
+
+def test_with_a_calibration_each_boards_bottom_goes_next_to_its_top_crop_in_panel_mode(tmp_path):
+    image, truth = cut_scene(SNS, size=(1800, 900), cols=3, angles=[0, 4, -4])
+    bottom, h = _bottom_of(image)
+    saved = save_scene_capture(str(tmp_path), _scene(truth, panel="P6"), image, panel_mode=True,
+                               bottom_bgr=bottom, bottom_mapping=h)
+    for number, sn in enumerate(SNS, start=1):
+        under = tmp_path / "P6" / f"{number:02d}_{sn}" / f"{sn}_attempt_1_bottom.jpg"
+        assert (number, under) in saved.bottom_boards and _is_board(_read(under))
+    top = _read(tmp_path / "P6" / "02_12349521" / "12349521_attempt_1.jpg")
+    under = _read(tmp_path / "P6" / "02_12349521" / "12349521_attempt_1_bottom.jpg")
+    assert abs(under.shape[0] / top.shape[0] - under.shape[1] / top.shape[1]) < 0.02   # upright, same shape
+    listing = (tmp_path / "P6" / "P6_attempt_1_boards.txt").read_text(encoding="utf-8").splitlines()
+    assert "No\tSN\tSource\tImage\tIn SN list\tQuality\tBottom image" in listing
+    assert listing[-1].endswith("\tP6/03_12349522/12349522_attempt_1_bottom.jpg")
+
+
+def test_with_a_calibration_cut_boards_get_their_bottom_with_their_own_attempt_number(tmp_path):
+    image, truth = cut_scene(SNS, size=(1800, 900), cols=3, angles=[0, 0, 0], unreadable=(SNS[2],))
+    bottom, h = _bottom_of(image)
+    (tmp_path / SNS[1]).mkdir(parents=True)
+    (tmp_path / SNS[1] / f"{SNS[1]}_attempt_3.jpg").write_bytes(b"x")       # captured 3 times before
+    saved = save_scene_capture(str(tmp_path), _scene(truth, unread=(SNS[2],)), image, panel_mode=False,
+                               bottom_bgr=bottom, bottom_mapping=h)
+    assert _is_board(_read(tmp_path / SNS[0] / f"{SNS[0]}_attempt_1_bottom.jpg"))
+    assert (tmp_path / SNS[1] / f"{SNS[1]}_attempt_4.jpg").exists()
+    assert (tmp_path / SNS[1] / f"{SNS[1]}_attempt_4_bottom.jpg").exists()
+    log = (tmp_path / SNS[1] / "log.txt").read_text(encoding="utf-8")
+    assert f"Bottom image: {SNS[1]}_attempt_4_bottom.jpg (" in log
+    not_read = tmp_path / "BATCH_12349520" / "BATCH_12349520_attempt_1_03_NOT_READ_bottom.jpg"
+    assert not_read.exists() and (3, not_read) in saved.bottom_boards
+    assert [n for n, _ in saved.bottom_boards] == [1, 2, 3]
+
+
+def test_without_an_outline_a_board_gets_no_bottom_crop(tmp_path):
+    image, truth = cut_scene(SNS, size=(1800, 900), cols=3, angles=[0, 0, 0])
+    bottom, h = _bottom_of(image)
+    saved = save_scene_capture(str(tmp_path), _scene(truth, boxes=False), image, panel_mode=False,
+                               bottom_bgr=bottom, bottom_mapping=h)
+    assert saved.bottom_boards == () and saved.bottom_image.exists()
+    assert not (tmp_path / SNS[0] / f"{SNS[0]}_attempt_1_bottom.jpg").exists()

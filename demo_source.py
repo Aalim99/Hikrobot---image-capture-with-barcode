@@ -13,6 +13,7 @@ import time
 import cv2
 import numpy as np
 
+import bottom_calibration
 from app_paths import resource_dir
 from frame import BGR, Frame
 
@@ -218,7 +219,33 @@ def underside(top_bgr):
     cv2.floodFill(outside, reach, (0, 0), 2)             # what can be reached from the edge is not a board
     out = top_bgr.copy()
     out[outside == 1] = _BOARD                           # enclosed by board: label, parts
+    board = (outside != 2).astype(np.uint8)
+    contours, _ = cv2.findContours(board, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    for contour in contours:
+        if cv2.contourArea(contour) > 0.004 * width * height:
+            _print_underside(out, cv2.minAreaRect(contour))
     return out
+
+
+def _print_underside(picture, rect, text="BOTTOM"):
+    """White print on a board's underside, drawn as the glass shows it from
+    above: mirrored. Turned over (as the saved bottom crops are), it reads."""
+    (cx, cy), (w, h), angle = rect
+    if w < h:                                            # along the board's long side
+        w, h, angle = h, w, angle - 90
+    thickness = max(2, int(h / 40))
+    (tw, th), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, 1.0, thickness)
+    scale = 0.55 * w / tw
+    thickness = max(2, int(thickness * scale))
+    (tw, th), base = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, scale, thickness)
+    patch = np.zeros((th + base + 8, tw + 8), np.uint8)
+    cv2.putText(patch, text, (4, th + 4), cv2.FONT_HERSHEY_SIMPLEX, scale, 255, thickness, cv2.LINE_AA)
+    patch = cv2.flip(patch, 1)
+    ph, pw = patch.shape
+    turn = cv2.getRotationMatrix2D((pw / 2, ph / 2), -angle, 1.0)
+    turn[:, 2] += (cx - pw / 2, cy - ph / 2)
+    ink = cv2.warpAffine(patch, turn, (picture.shape[1], picture.shape[0])) > 128
+    picture[ink] = (235, 235, 235)
 
 
 class DemoBottomCamera:
@@ -240,6 +267,15 @@ class DemoBottomCamera:
 
     def mapping(self):
         return bottom_mapping((self.top.width, self.top.height), (self.width, self.height))
+
+    def calibration(self):
+        """The demo cameras come calibrated: where the demo puts the boards is known."""
+        tw, th = self.top.width, self.top.height
+        points = [(tw * x, th * y) for x, y in ((0.1, 0.1), (0.9, 0.1), (0.9, 0.9), (0.1, 0.9), (0.5, 0.5))]
+        found = bottom_calibration.to_bottom(self.mapping(), points)
+        return bottom_calibration.fit(list(zip(points, found)), (tw, th), (self.width, self.height),
+                                      made="demo", top_serial=getattr(self.top, "serial", ""),
+                                      bottom_serial=self.serial)
 
     def latest(self):
         if not self.connected:

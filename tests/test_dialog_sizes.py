@@ -13,6 +13,7 @@ from PySide6.QtWidgets import QAbstractSpinBox, QApplication, QCheckBox, QComboB
 import config
 import sn_list
 from profiles import Profile, ProfileStore
+from ui.calibrate_dialog import CalibrateDialog
 from ui.manual_sn_dialog import ManualSnDialog
 from ui.profile_dialog import ProfileDialog
 from ui.search_dialog import SearchDialog
@@ -50,6 +51,23 @@ def _on_tab(dialog, index):
     return dialog
 
 
+def _calibrate_dialog():
+    import numpy as np
+
+    from demo_source import DemoBottomCamera
+    from frame import BGR, Frame
+
+    class Top:
+        width, height, serial, connected = 2000, 1400, "TOP", True
+
+        def latest(self):
+            return Frame(np.full((1400, 2000, 3), 245, np.uint8), BGR, 1, 0.0)
+
+    under = DemoBottomCamera(Top())
+    under.open()
+    return CalibrateDialog(None, under.top, under)
+
+
 LOT = sn_list.SnList(name="lot_7.xlsx", sns=[str(12349500 + i) for i in range(30)])
 
 DIALOGS = {
@@ -64,6 +82,7 @@ DIALOGS = {
         [Profile(name="Board A", board_code="2d")], "Board A", tmp / "profiles.json"),
         codes=[(f"1234B56B7654321-0000{i:02d}-REV-A-LONG-SUFFIX", "DataMatrix") for i in range(12)]),
     "search": lambda tmp: SearchDialog(None, tmp, "1234"),
+    "calibrate the bottom camera": lambda tmp: _calibrate_dialog(),
     "missing SNs": lambda tmp: MissingDialog(None, LOT),
     "type an SN": lambda tmp: ManualSnDialog(None, "Board 3", "Type or scan the SN of board 3", current="12349599",
                                              pattern=re.compile(r"^\d{8}$"), sn_list=LOT),

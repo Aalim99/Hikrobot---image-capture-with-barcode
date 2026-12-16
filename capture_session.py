@@ -21,6 +21,11 @@ them and the camera's own full picture is kept too, as ..._attempt_N_original.
 Products that capture the bottom too (the second camera, under the glass)
 add the bottom camera's picture next to _full, as ..._attempt_N_bottom (and
 ..._attempt_N_bottom_original with Picture edit settings for the bottom).
+Once the bottom camera is calibrated (bottom_calibration.py) each board's
+bottom is cut out too, next to its top crop with the same number:
+    panel mode ON:   {PANEL}/01_{SN}/{SN}_attempt_N_bottom.jpg
+    panel mode OFF:  {SN}/{SN}_attempt_N_bottom.jpg
+    not read:        ..._attempt_N_02_NOT_READ_bottom.jpg
 
 Every capture (including the first) is numbered, so a re-scan of the same
 barcode just gets the next attempt number and nothing already on disk is
@@ -38,6 +43,7 @@ import cv2
 import annotate
 from board_checks import quality_text
 from board_geometry import crop_board
+from bottom_calibration import crop_bottom
 
 IMAGE_FORMATS = ("jpg", "png")
 PNG_COMPRESSION = 1   # fastest; higher levels barely shrink a 20 MP photo but cost seconds
@@ -52,6 +58,7 @@ class SavedCapture:
     folder: Path
     image_path: Path
     attempt: int
+    extra_paths: tuple = ()     # (suffix, path) of the extra_images
 
 
 def sanitize_sn(raw_sn: str) -> str:
@@ -108,13 +115,16 @@ def save_capture(
     jpeg_quality: int = 95,
     when: datetime | None = None,
     image_format: str = "jpg",
+    extra_images: dict | None = None,
 ) -> SavedCapture:
     """Write `image_bgr` as the next attempt for `sn`.
 
     `details` is a mapping of extra "Label: value" lines for log.txt (camera,
-    exposure, scan area...). Encoding goes through cv2.imencode and the file
-    is written with pathlib, because cv2.imwrite silently fails on paths with
-    non-ASCII characters on Windows.
+    exposure, scan area...). `extra_images` ({suffix: image}) are saved with
+    the same attempt number as {sn}_attempt_N_{suffix} (the board's bottom).
+    Encoding goes through cv2.imencode and the file is written with pathlib,
+    because cv2.imwrite silently fails on paths with non-ASCII characters on
+    Windows.
     """
     clean_sn = sanitize_sn(sn)
     data = encode_image(image_bgr, image_format, jpeg_quality)   # fail on a bad format before touching disk
@@ -124,6 +134,11 @@ def save_capture(
     attempt = next_attempt_number(folder, clean_sn)
     image_path = folder / f"{clean_sn}_attempt_{attempt}.{image_format}"
     _write_atomic(image_path, data)
+    extra_paths = []
+    for suffix, extra in (extra_images or {}).items():
+        path = folder / f"{clean_sn}_attempt_{attempt}_{suffix}.{image_format}"
+        _write_atomic(path, encode_image(extra, image_format, jpeg_quality))
+        extra_paths.append((suffix, path))
 
     height, width = image_bgr.shape[:2]
     when = when or datetime.now()
@@ -133,12 +148,15 @@ def save_capture(
         f"Image: {image_path.name} ({width}x{height}, "
         + ("PNG lossless" if image_format == "png" else f"JPEG quality {jpeg_quality}") + ")",
     ]
+    for suffix, path in extra_paths:
+        extra = extra_images[suffix]
+        lines.append(f"{suffix.capitalize()} image: {path.name} ({extra.shape[1]}x{extra.shape[0]})")
     for label, value in (details or {}).items():
         lines.append(f"{label}: {value}")
     with open(folder / "log.txt", "a", encoding="utf-8") as log:
         log.write("\n".join(lines) + "\n\n")
 
-    return SavedCapture(folder, image_path, attempt)
+    return SavedCapture(folder, image_path, attempt, tuple(extra_paths))
 
 
 # ---------- several boards ----------
@@ -151,6 +169,7 @@ class SceneSaved:
     boards: tuple              # (number, sn or None, saved image path or None)
     full_image: Path | None = None
     bottom_image: Path | None = None    # the bottom camera's picture, when there is one
+    bottom_boards: tuple = ()           # (number, path of that board's bottom crop)
 
 
 def _first_sn(scene):
@@ -169,6 +188,7 @@ def save_scene_capture(
     original_bgr=None,
     bottom_bgr=None,
     bottom_original_bgr=None,
+    bottom_mapping=None,
 ) -> SceneSaved:
     """Write a multi-board capture; see the layouts in the module docstring.
 
@@ -176,7 +196,8 @@ def save_scene_capture(
     settings, if any); `original_bgr`, when given, is the camera's picture
     before those settings, kept next to it as `..._original`. `bottom_bgr`
     is the bottom camera's picture (None: no bottom), likewise with
-    `bottom_original_bgr`.
+    `bottom_original_bgr`. `bottom_mapping` (the bottom camera's calibration,
+    bottom_calibration.Calibration.h) also cuts out each board's bottom.
 
     Boards without an SN (only possible with 'Capture anyway') are saved as
     NOT_READ. Boards with no outline are listed but get no crop - in panel
@@ -210,10 +231,14 @@ def save_scene_capture(
     _write_atomic(folder / f"{stem}_labeled.{ext}", encode_image(labeled, ext, jpeg_quality))
 
     stamp = when.strftime("%Y-%m-%d %H:%M:%S")
-    saved_boards = []
+    saved_boards, bottom_boards = [], []
     for board in scene.boards:
         crop = crop_board(image_bgr, board.box) if board.box is not None else None
+        under = None
+        if bottom_bgr is not None and bottom_mapping is not None and board.box is not None:
+            under = crop_bottom(bottom_bgr, bottom_mapping, board.box)
         name = sanitize_sn(board.sn) if board.sn else "NOT_READ"
+        under_path = None
         if panel_mode:
             sub = folder / f"{board.number:02d}_{name}"
             sub.mkdir(exist_ok=True)
@@ -221,6 +246,8 @@ def save_scene_capture(
             if crop is not None:
                 path = sub / f"{name}_attempt_{attempt}.{ext}"
                 _write_atomic(path, encode_image(crop, ext, jpeg_quality))
+            if under is not None:
+                under_path = sub / f"{name}_attempt_{attempt}_bottom.{ext}"
         elif board.sn:
             board_details = {
                 "Batch": f"{title} attempt {attempt}, board {board.number} of {len(scene.boards)}",
@@ -228,22 +255,36 @@ def save_scene_capture(
                 "Crop": "board outline" if crop is not None else "no outline found - full picture saved",
                 **(details or {}),
             }
-            path = save_capture(output_dir, board.sn, crop if crop is not None else image_bgr,
-                                details=board_details, jpeg_quality=jpeg_quality, when=when,
-                                image_format=image_format).image_path
+            saved = save_capture(output_dir, board.sn, crop if crop is not None else image_bgr,
+                                 details=board_details, jpeg_quality=jpeg_quality, when=when,
+                                 image_format=image_format,
+                                 extra_images={"bottom": under} if under is not None else None)
+            path, under_path = saved.image_path, dict(saved.extra_paths).get("bottom")
+            under = None                  # written by save_capture, with the board's own attempt number
         else:
             path = None
             if crop is not None:
                 path = folder / f"{stem}_{board.number:02d}_NOT_READ.{ext}"
                 _write_atomic(path, encode_image(crop, ext, jpeg_quality))
+            if under is not None:
+                under_path = folder / f"{stem}_{board.number:02d}_NOT_READ_bottom.{ext}"
+        if under is not None:
+            _write_atomic(under_path, encode_image(under, ext, jpeg_quality))
         saved_boards.append((board.number, board.sn, path))
+        if under_path is not None:
+            bottom_boards.append((board.number, under_path))
 
-    lines = [f"Captured {stamp}", f"Panel: {scene.panel or '-'}", "", "No\tSN\tSource\tImage\tIn SN list\tQuality"]
+    def _listed(path):
+        return path.relative_to(Path(output_dir)).as_posix() if path else "-"
+
+    with_bottom = bottom_bgr is not None
+    under_paths = dict(bottom_boards)
+    lines = [f"Captured {stamp}", f"Panel: {scene.panel or '-'}", "",
+             "No\tSN\tSource\tImage\tIn SN list\tQuality" + ("\tBottom image" if with_bottom else "")]
     for (number, sn, path), board in zip(saved_boards, scene.boards):
-        image_name = path.relative_to(Path(output_dir)).as_posix() if path else "-"
         in_list = "-" if board.in_list is None else ("yes" if board.in_list else "no")
-        lines.append(f"{number}\t{sn or 'NOT_READ'}\t{board.source}\t{image_name}\t{in_list}\t"
-                     f"{quality_text(board) or '-'}")
+        lines.append(f"{number}\t{sn or 'NOT_READ'}\t{board.source}\t{_listed(path)}\t{in_list}\t"
+                     f"{quality_text(board) or '-'}" + (f"\t{_listed(under_paths.get(number))}" if with_bottom else ""))
     _write_atomic(folder / f"{stem}_boards.txt", ("\n".join(lines) + "\n").encode("utf-8"))
 
     log = [f"=== Attempt {attempt} - {stamp} ===",
@@ -266,4 +307,4 @@ def save_scene_capture(
     with open(folder / "log.txt", "a", encoding="utf-8") as handle:
         handle.write("\n".join(log) + "\n\n")
 
-    return SceneSaved(title, folder, attempt, tuple(saved_boards), full_path, bottom_path)
+    return SceneSaved(title, folder, attempt, tuple(saved_boards), full_path, bottom_path, tuple(bottom_boards))

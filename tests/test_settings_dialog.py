@@ -315,3 +315,35 @@ def test_balance_now_asks_the_bottom_camera_for_the_bottom(fake, make_dialog):
     dialog.balance_btn.click()
     assert asked == ["bottom", "top"]
     assert not make_dialog(None, settings()).bottom_camera.balance_btn.isEnabled()   # nothing to ask
+
+
+def _calibration(made="2026-12-20"):
+    import bottom_calibration as bc
+    from demo_source import bottom_mapping
+    h = bottom_mapping((2000, 1400), (2048, 1536))
+    top = [(300, 250), (1700, 260), (1680, 1150), (320, 1130), (1000, 700)]
+    return bc.fit(list(zip(top, bc.to_bottom(h, top))), (2000, 1400), (2048, 1536), made=made)
+
+
+def test_calibrate_keeps_the_new_calibration_for_save_and_cancel_keeps_the_old(fake, make_dialog):
+    old = _calibration("2026-12-01")
+    dialog = make_dialog(None, settings(bottom_camera={"calibration": old.to_dict()}),
+                         on_calibrate=lambda parent: asked.append(parent) or answers.pop(0))
+    asked, answers = [], [None, _calibration("2026-12-20")]
+    assert dialog.calibration_status.text() == "Calibrated 2026-12-01: 5 places, error 0.0 px."
+    assert dialog.calibrate_btn.isEnabled()
+
+    dialog.calibrate_btn.click()                                   # the operator cancelled it
+    assert asked == [dialog] and dialog.values()["bottom_camera"]["calibration"] == old.to_dict()
+    dialog.calibrate_btn.click()
+    assert dialog.calibration_status.text() == ("New: calibrated 2026-12-20: 5 places, error 0.0 px. "
+                                                "Kept when you press Save.")
+    assert dialog.values()["bottom_camera"]["calibration"]["made"] == "2026-12-20"
+
+
+def test_calibrate_needs_the_bottom_camera_open_and_is_not_for_the_demo(fake, make_dialog):
+    dialog = make_dialog(None, settings())
+    assert not dialog.calibrate_btn.isEnabled()
+    assert dialog.calibration_status.text().startswith("Not calibrated: only the whole bottom picture is saved")
+    demo = make_dialog(None, settings(), demo=True, on_calibrate=lambda parent: None)
+    assert not demo.calibrate_btn.isEnabled()

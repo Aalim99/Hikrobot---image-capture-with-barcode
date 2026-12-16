@@ -31,6 +31,7 @@ import alerts
 import app_log
 import board_checks
 import board_geometry
+import bottom_calibration
 import capture_report
 import config as config_module
 import picture as picture_mod
@@ -44,6 +45,7 @@ from capture_session import sanitize_sn
 from hik_camera import CameraSettings, HikCamera
 from profiles import ProfileStore
 from ui.barcode_edit_panel import BarcodeEditPanel
+from ui.calibrate_dialog import CalibrateDialog
 from ui.live_stage import LiveStage
 from ui.manual_sn_dialog import ManualSnDialog
 from ui.picture_edit_panel import PictureEditPanel
@@ -197,6 +199,9 @@ class MainWindow(QMainWindow):
         self._bottom_have_frame = False
         self._bottom_connected = None    # last state seen, to log connects / disconnects once
         self._bottom_problem_seen = None # the bottom camera's problem the scene was last checked with
+        self._calibration_warned = None  # why the bottom crops are not made, logged once
+        self._calibration_cache = (None, None)   # (stored dict, Calibration) - parsed once per change
+        self._demo_calibration = None
         if profiles is None:
             profiles = ProfileStore.load(config_module.profiles_path(), legacy_roi=settings.get("roi"))
             profiles.set_active(settings.get("active_profile", ""))
@@ -956,6 +961,7 @@ class MainWindow(QMainWindow):
         scene = board_checks.bottom_check(scene, self._bottom_problem_seen)
         self._scene = alerts.apply(scene, self.alert_modes)
         self.view.set_scene(self._scene, self.profile.panel_enabled)
+        self._show_bottom_boards()
         self._render_boards()
         return self._scene
 
@@ -1133,6 +1139,7 @@ class MainWindow(QMainWindow):
         if self.picture_look.active:
             details["Picture"] = f"{self.picture_look.summary()} (the camera's picture is kept as ..._original)"
         bottom = self._bottom_frame(frame, details)
+        mapping = None if bottom is None else self._bottom_mapping(frame, bottom, details)
         LOG.info("Capture: %s; %d boards (%s)%s%s", trigger, len(scene.boards),
                  ", ".join(b.sn or f"#{b.number} not read" for b in scene.boards),
                  f"; problems: {' | '.join(scene.problems)}" if scene.problems else "",
@@ -1140,7 +1147,8 @@ class MainWindow(QMainWindow):
         self.pool.start(SceneSaveTask(self.save_signals, self.settings["output_dir"], scene, frame, panel_mode,
                                       details, self.settings["jpeg_quality"], self.settings["image_format"],
                                       report=self.report, product=self.profile.name, trigger=trigger,
-                                      picture=self.picture_look, bottom=bottom, bottom_picture=self.bottom_look))
+                                      picture=self.picture_look, bottom=bottom, bottom_picture=self.bottom_look,
+                                      bottom_mapping=mapping))
 
     @property
     def bottom_look(self):
@@ -1165,6 +1173,73 @@ class MainWindow(QMainWindow):
         if look.active:
             details["Bottom picture"] = f"{look.summary()} (the camera's picture is kept as ..._bottom_original)"
         return frame
+
+    @property
+    def bottom_calibration(self):
+        """The bottom camera's calibration (bottom_calibration.Calibration), or None.
+        The demo cameras come calibrated (a demo never touches the stored one)."""
+        if self.demo and hasattr(self.bottom_camera, "calibration"):
+            if self._demo_calibration is None:
+                self._demo_calibration = self.bottom_camera.calibration()
+            return self._demo_calibration
+        stored = self.settings.get("bottom_camera", {}).get("calibration")
+        if stored != self._calibration_cache[0]:
+            self._calibration_cache = (stored, bottom_calibration.Calibration.from_dict(stored))
+        return self._calibration_cache[1]
+
+    def _calibrate(self, parent):
+        """Settings -> Bottom camera -> Calibrate: the new calibration, or None (cancelled)."""
+        dialog = CalibrateDialog(parent, self.camera, self.bottom_camera, self.profile.background_tolerance,
+                                 current=self.bottom_calibration)
+        if dialog.exec() != CalibrateDialog.Accepted or dialog.calibration is None:
+            LOG.info("Bottom camera calibration: cancelled")
+            return None
+        LOG.info("Bottom camera calibration: %s (kept with Save in Settings)", dialog.calibration.summary())
+        return dialog.calibration
+
+    def _show_bottom_boards(self):
+        """The boards' outlines and numbers in the bottom camera's view, where
+        the calibration puts them: shows at a glance that it still fits."""
+        if not self.stage.dual:
+            return
+        top_size, bottom_size = self.view.frame_size, self.bottom_view.frame_size
+        calibration = self.bottom_calibration
+        if (calibration is None or not all(top_size) or not all(bottom_size)
+                or self.calibration_problem(top_size, bottom_size)):
+            self.bottom_view.set_scene(None)
+            return
+        boards = []
+        for board in self._scene.boards:
+            box = None
+            if board.box is not None:
+                box = board_geometry.BoardBox.from_points(bottom_calibration.bottom_quad(calibration.h, board.box))
+            centre = tuple(bottom_calibration.to_bottom(calibration.h, [board.center])[0])
+            boards.append(dataclasses.replace(board, box=box, center=centre))
+        self.bottom_view.set_scene(dataclasses.replace(self._scene, boards=tuple(boards), panel=None))
+
+    def calibration_problem(self, top_size, bottom_size):
+        """Why the calibration cannot be used for pictures of these sizes (None: it can)."""
+        calibration = self.bottom_calibration
+        if calibration is None:
+            return "the bottom camera is not calibrated (Settings -> Bottom camera -> Calibrate)"
+        return calibration.problem_for(top_size, bottom_size, getattr(self.camera, "serial", ""),
+                                       getattr(self.bottom_camera, "serial", ""))
+
+    def _bottom_mapping(self, top_frame, bottom_frame, details):
+        """The calibration's top -> bottom mapping for this pair of pictures, so
+        each board's bottom is cut out too; None (and why, in `details`) when
+        there is no calibration that fits them."""
+        problem = self.calibration_problem((top_frame.width, top_frame.height),
+                                           (bottom_frame.width, bottom_frame.height))
+        if problem:
+            details["Bottom crops"] = f"not made - {problem}"
+            if problem != self._calibration_warned:
+                self._calibration_warned = problem
+                LOG.warning("Bottom crops of each board are not made: %s", problem)
+            return None
+        self._calibration_warned = None
+        details["Bottom crops"] = self.bottom_calibration.summary()
+        return self.bottom_calibration.h
 
     def _on_saved(self, saved, title):
         LOG.info("Saved %s attempt %d (%d boards) in %s", title, saved.attempt, len(saved.boards), saved.folder)
@@ -1756,8 +1831,10 @@ class MainWindow(QMainWindow):
     def _open_settings(self):
         if self._editing or self._dialog_open:
             return
+        dual = self.stage.dual
         dialog = SettingsDialog(self, self.settings, demo=self.demo, on_balance_once=self.camera.balance_once,
-                                on_balance_bottom=self.bottom_camera.balance_once if self.stage.dual else None)
+                                on_balance_bottom=self.bottom_camera.balance_once if dual else None,
+                                on_calibrate=self._calibrate if dual and not self.demo else None)
         if self._modal(dialog.exec):
             self._apply_settings(dialog.values())
 

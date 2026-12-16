@@ -340,7 +340,7 @@ def _through(frame, look):
 class SceneSaveTask(QRunnable):
     def __init__(self, signals, output_dir, scene, frame, panel_mode, details,
                  jpeg_quality, image_format="jpg", report=None, product="", trigger="", picture=None,
-                 bottom=None, bottom_picture=None):
+                 bottom=None, bottom_picture=None, bottom_mapping=None):
         super().__init__()
         self._signals = signals
         self._args = (output_dir, scene, frame, panel_mode, details, jpeg_quality, image_format)
@@ -349,6 +349,7 @@ class SceneSaveTask(QRunnable):
         self._picture = picture          # picture.PictureLook (Picture edit), or None for the camera's picture
         self._bottom = bottom            # the bottom camera's Frame, or None (no bottom for this capture)
         self._bottom_picture = bottom_picture   # its Picture edit settings
+        self._bottom_mapping = bottom_mapping   # calibration: top px -> bottom px, for each board's bottom
 
     def run(self):
         output_dir, scene, frame, panel_mode, details, quality, image_format = self._args
@@ -361,7 +362,7 @@ class SceneSaveTask(QRunnable):
             saved = save_scene_capture(output_dir, scene, image, panel_mode, details=details,
                                        image_format=image_format, jpeg_quality=quality, when=when,
                                        original_bgr=original, bottom_bgr=bottom,
-                                       bottom_original_bgr=bottom_original)
+                                       bottom_original_bgr=bottom_original, bottom_mapping=self._bottom_mapping)
         except Exception as exc:  # OSError (disk/permissions), cv2.error, MemoryError...
             app_log.get("save").exception("Saving %s failed", label)
             self._signals.failed.emit(f"{type(exc).__name__}: {exc}", label)

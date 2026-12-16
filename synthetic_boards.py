@@ -95,6 +95,15 @@ def _paste(canvas, image, center, angle_deg=0.0):
     region[sel] = rotated[: region.shape[0], : region.shape[1]][sel]
 
 
+def board_at(sn, center, angle=0.0, size=(2736, 1824), background=(245, 245, 245), seed=1):
+    """ONE board lying at `center` (a place of the bottom camera's calibration).
+    Returns (image, truth) like cut_scene."""
+    canvas = np.full((size[1], size[0], 3), background, np.uint8)
+    board = make_board(sn, seed=seed)
+    _paste(canvas, board, center, angle)
+    return canvas, [{"sn": sn, "center": tuple(center), "size": (board.shape[1], board.shape[0]), "angle": angle}]
+
+
 def cut_scene(sns, size=(2736, 1824), background=(245, 245, 245), cols=3, angles=None,
               unreadable=(), seed=1):
     """Boards lying separately on a plain background. Returns (image, truth)."""
