@@ -75,6 +75,11 @@ serial number. A whole panel or a batch of cut boards is handled at once:
 > **"Bottom camera not ready"**, capture ditahan; **Capture anyway** = simpan atas sahaja.
 > **Picture edit (F4)** ada **TOP / BOTTOM**: setting sendiri untuk gambar bawah. Barcode
 > dibaca dari kamera atas sahaja. Lampu bawah kaca: dari tepi, elak pantulan kamera dalam kaca.
+>
+> **Beauty (2.1.0, suka-suka):** dalam **Picture edit (F4)** tekan **✨ Beauty** → keluar
+> setting muka: Smooth skin, Brighter skin, Skin tone, Blush, Lip colour, Bright eyes, Bigger
+> eyes, Slim face. **Quick look…** = Natural / Soft / Glam sekali tekan. Hanya muka yang
+> berubah, board tak terusik.
 
 ## What it looks like
 
@@ -370,6 +375,30 @@ camera has its own settings (the bottom one's in `settings.json` under
 it will be saved; clicking the small view does the same. **Done** keeps both, **Cancel**
 neither. With a bottom setting on, the bottom camera's own picture is kept too, as
 `…_bottom_original`.
+
+#### Beauty (faces), just for fun
+
+**✨ Beauty ▸** under the colour settings opens a section of its own, for pictures of
+people: it changes **only the faces** in the picture (found by themselves), never the boards.
+
+| Setting | Does |
+|---|---|
+| Smooth skin | Softens pores, spots and fine lines; eyes, brows and lips stay sharp (30-60 looks natural) |
+| Brighter skin | Lighter, more even skin |
+| Skin tone | Cooler (left) or warmer, rosier (right) skin |
+| Blush | Soft pink on the cheeks |
+| Lip colour | Redder, fuller lips |
+| Bright eyes | Brighter, crisper eyes and lashes |
+| Bigger eyes | A gentle zoom on each eye (above 60 looks like a cartoon) |
+| Slim face | Pulls the cheeks and jaw gently inwards |
+
+**Quick look…** sets them all at once (*Natural*, *Soft*, *Glam*) to fine-tune from;
+**Reset beauty** turns them off and keeps the other settings. The button reads
+**✨ Beauty: ON** while any of them is on, and the section then always shows. They are kept
+with the other Picture edit settings (per camera) and go into `log.txt` as `beauty: …`.
+The faces are found by YuNet, a small face finder that comes with the app
+(`assets/models`, MIT licence) and runs in OpenCV: no extra install. A picture without a
+face is saved exactly as without these settings.
 
 With every setting off (the default) the pictures are saved exactly as before.
 **Software cannot add detail the lens and sensor never caught**: focus, aperture, light

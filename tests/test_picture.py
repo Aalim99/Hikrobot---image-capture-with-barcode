@@ -285,9 +285,10 @@ def test_the_live_feed_takes_the_picture_settings():
 
 # ---------- the panel ----------
 
+@pytest.mark.parametrize("beauty_open", [False, True], ids=["beauty closed", "beauty open"])
 @pytest.mark.parametrize("sides", [False, True], ids=["top only", "top and bottom"])
 @pytest.mark.parametrize("points, room", [(10.0, 0.85), (12.0, 1.0)])
-def test_the_panel_fits_the_sidebar(points, room, sides):
+def test_the_panel_fits_the_sidebar(points, room, sides, beauty_open):
     # as in test_barcode_edit: on the Windows CI runner the offscreen platform has no fonts and draws every
     # letter as a square as wide as the font is high, about twice Segoe UI; the panel must fit even then
     from PySide6.QtWidgets import QApplication, QWidget
@@ -302,6 +303,7 @@ def test_the_panel_fits_the_sidebar(points, room, sides):
     try:
         panel = PictureEditPanel()
         panel.set_sides(sides, "bottom")
+        panel.beauty_btn.setChecked(beauty_open)
         widest = sorted(((w.minimumSizeHint().width(), type(w).__name__, w.text() if hasattr(w, "text") else "")
                          for w in panel.findChildren(QWidget)), reverse=True)[:3]
         assert panel.minimumSizeHint().width() <= SIDEBAR_WIDTH * room, f"widest parts: {widest}"
