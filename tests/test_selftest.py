@@ -17,7 +17,7 @@ def test_the_self_test_passes_here_and_writes_its_report(tmp_path):
     assert lines[0] == f"Project Sandwich {__version__} self-test: ALL PASSED"
     assert [line.split(":")[0] for line in lines[1:]] == [
         "PASS  imports", "PASS  barcode decoder", "PASS  panel of boards", "PASS  cut boards + saving + report + search",
-        "PASS  picture settings", "PASS  bottom camera", "PASS  SN list from Excel", "PASS  window",
+        "PASS  picture settings", "PASS  beauty (faces)", "PASS  bottom camera", "PASS  SN list from Excel", "PASS  window",
         "PASS  Hikrobot SDK (info)"]
 
 

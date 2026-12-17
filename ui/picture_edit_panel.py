@@ -7,6 +7,10 @@ original" shows the camera's picture for comparison (originalHeld).
 
 For a product that captures the bottom too, TOP / BOTTOM choose which
 camera's pictures the sliders are for (sideChosen): each has its own.
+
+"Beauty (faces)" opens a section of its own, just for fun: smoother, brighter
+skin, blush, lip colour, eyes and face shape (beauty.py), on the faces found
+in the picture only. "Quick look" (Natural / Soft / Glam) sets them all at once.
 """
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
@@ -22,6 +26,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+import beauty
 from picture import LIMITS, PictureLook
 from ui.theme import mono
 
@@ -47,7 +52,41 @@ LIGHT = {
     "saturation": ("Colour", 100, lambda v: f"×{v:.2f}",
                    "Colour strength: above 1 more vivid, below 1 paler, 0 grey."),
 }
-SLIDERS = {**SHARPNESS, **LIGHT}
+
+def _tone(v):
+    return "natural" if v == 0 else f"{'warm' if v > 0 else 'cool'} {abs(v):.0f}"
+
+
+def _amount(v):
+    return "off" if v == 0 else f"{v:.0f}"
+
+
+SKIN = {
+    "beauty_smooth": ("Smooth skin", 1, _amount,
+                      "Softens pores, spots and fine lines on the skin. Eyes, brows and lips stay sharp. "
+                      "30-60 looks natural; more looks airbrushed."),
+    "beauty_bright": ("Brighter skin", 1, _amount,
+                      "Lighter, more even skin; the darker parts are lifted more than the light ones."),
+    "beauty_tone": ("Skin tone", 1, _tone,
+                    "Cooler (left) or warmer, rosier (right) skin. The rest of the picture keeps its colour."),
+    "beauty_blush": ("Blush", 1, _amount, "Soft pink on the cheeks."),
+}
+FEATURES = {
+    "beauty_lips": ("Lip colour", 1, _amount, "Redder, fuller lips (only where the lips already are reddish)."),
+    "beauty_eyes": ("Bright eyes", 1, _amount, "Brighter, crisper eyes and lashes."),
+    "beauty_big_eyes": ("Bigger eyes", 1, _amount, "Makes the eyes a little bigger. Above 60 starts to look like a cartoon."),
+    "beauty_slim": ("Slim face", 1, _amount, "Pulls the cheeks and jaw gently inwards."),
+}
+BEAUTY = {**SKIN, **FEATURES}
+# preset -> beauty settings (the ones not named are off)
+PRESETS = {
+    "Natural": {"beauty_smooth": 35, "beauty_bright": 15, "beauty_tone": 5, "beauty_eyes": 20},
+    "Soft": {"beauty_smooth": 55, "beauty_bright": 30, "beauty_tone": 10, "beauty_blush": 25, "beauty_lips": 25,
+             "beauty_eyes": 30, "beauty_big_eyes": 15, "beauty_slim": 20},
+    "Glam": {"beauty_smooth": 75, "beauty_bright": 40, "beauty_tone": 15, "beauty_blush": 45, "beauty_lips": 60,
+             "beauty_eyes": 55, "beauty_big_eyes": 35, "beauty_slim": 40},
+}
+SLIDERS = {**SHARPNESS, **LIGHT, **BEAUTY}
 DENOISE = (("Off", 0), ("Light", 1), ("Strong", 2))
 
 
@@ -123,6 +162,18 @@ class PictureEditPanel(QFrame):
         layout.addWidget(_caption("LIGHT AND COLOUR"))
         layout.addLayout(self._slider_grid(LIGHT))
 
+        layout.addSpacing(6)
+        self.beauty_btn = QPushButton("")
+        self.beauty_btn.setCheckable(True)
+        self.beauty_btn.setProperty("variant", "beauty")
+        self.beauty_btn.setToolTip("Beauty (faces), just for fun: smoother skin, blush, lips, eyes and face shape, "
+                                   "on the faces in the picture only")
+        self.beauty_btn.toggled.connect(self._beauty_toggled)
+        layout.addWidget(self.beauty_btn)
+        self.beauty_box = self._beauty_box()
+        layout.addWidget(self.beauty_box)
+        self._beauty_toggled(False)
+
         self.reset_btn = QPushButton("Reset all")
         self.reset_btn.setToolTip("Every setting off: the pictures are saved as the camera takes them")
         self.reset_btn.setProperty("variant", "ghost")
@@ -179,6 +230,67 @@ class PictureEditPanel(QFrame):
                            "Sharpening cannot add detail the lens missed: focus, light and exposure come first. "
                            "The blur check still judges the camera's picture.")
 
+    # ---- Beauty ----
+
+    def _beauty_box(self):
+        box = QFrame()
+        box.setObjectName("beautybox")
+        inner = QVBoxLayout(box)
+        inner.setContentsMargins(10, 10, 10, 10)
+        inner.setSpacing(6)
+        title = QLabel("✿ SKIN")
+        title.setObjectName("beautycaption")
+        inner.addWidget(title)
+        self.preset = QComboBox()             # a combo, not three buttons: narrow enough for the sidebar
+        self.preset.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.preset.setMinimumContentsLength(8)
+        self.preset.addItem("Quick look…", None)
+        for name, values in PRESETS.items():
+            self.preset.addItem(name, values)
+        self.preset.setToolTip("Sets every Beauty setting at once; then fine-tune with the sliders")
+        self.preset.activated.connect(self._preset_chosen)
+        inner.addWidget(self.preset)
+        inner.addLayout(self._slider_grid(SKIN))
+        title = QLabel("✿ FACE")
+        title.setObjectName("beautycaption")
+        inner.addSpacing(4)
+        inner.addWidget(title)
+        inner.addLayout(self._slider_grid(FEATURES))
+        self.beauty_reset_btn = QPushButton("Reset beauty")
+        self.beauty_reset_btn.setProperty("variant", "ghost")
+        self.beauty_reset_btn.setToolTip("Every Beauty setting off; the other settings stay")
+        self.beauty_reset_btn.clicked.connect(lambda: self.set_preset({}))
+        inner.addWidget(self.beauty_reset_btn)
+        ok = beauty.available()
+        self.beauty_hint = _hint(
+            "Only faces change: they are found by themselves, boards are left alone. Hold: original to compare."
+            if ok else "The face finder could not be loaded, so these settings do nothing (see the log).")
+        inner.addWidget(self.beauty_hint)
+        for key in BEAUTY:
+            self.sliders[key].setEnabled(ok)
+        self.preset.setEnabled(ok)
+        return box
+
+    def _beauty_toggled(self, on):
+        self.beauty_box.setVisible(on)
+        # short: Windows' CI draws each letter as a square, and the sidebar is narrow
+        self.beauty_btn.setText("✨ Beauty" + (": ON" if self._beauty_on() else "") + (" ▾" if on else " ▸"))
+
+    def _beauty_on(self) -> bool:
+        return bool(getattr(self, "sliders", None)) and all(k in self.sliders for k in BEAUTY) \
+            and any(self.sliders[k].value() for k in BEAUTY)
+
+    def _preset_chosen(self, index):
+        values = self.preset.itemData(index)
+        self.preset.setCurrentIndex(0)
+        if values is not None:
+            self.set_preset(values)
+
+    def set_preset(self, values: dict):
+        """Every Beauty setting from `values` (unnamed ones off), the others kept."""
+        look = self.look()
+        self.set_look(PictureLook.from_dict({**look.to_dict(), **{k: 0 for k in BEAUTY}, **values}), emit=True)
+
     def _side_clicked(self, side):
         if side != self.side:
             self.show_side(side)
@@ -215,6 +327,8 @@ class PictureEditPanel(QFrame):
             slider.setValue(int(round(getattr(look, key) * SLIDERS[key][1])))
         self.denoise.setCurrentIndex(max(self.denoise.findData(look.denoise), 0))
         self._loading = False
+        if look.beauty and not self.beauty_btn.isChecked():
+            self.beauty_btn.setChecked(True)          # settings that are on are never hidden
         self._show_values()
         if emit:
             self.lookChanged.emit(self.look())
@@ -229,6 +343,8 @@ class PictureEditPanel(QFrame):
             label.setText(SLIDERS[key][2](getattr(look, key)))
         self.reset_btn.setEnabled(look != PictureLook())
         self.sliders["sharpen_radius"].setEnabled(look.sharpen > 0)
+        self.beauty_reset_btn.setEnabled(look.beauty)
+        self._beauty_toggled(self.beauty_btn.isChecked())
 
     def _changed(self, *_):
         if self._loading:

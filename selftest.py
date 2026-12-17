@@ -3,6 +3,7 @@ installation works, without a camera and without showing a window.
 
 It reads synthetic boards (joined in a panel, and cut on a table), saves a
 capture with its report, runs every Picture edit setting on a picture,
+loads the Beauty face finder and runs its settings on a drawn face,
 calibrates a synthetic bottom camera and saves each board's bottom with it,
 imports an SN list, runs the real window for a few
 seconds on the synthetic camera, and reports whether the Hikrobot MVS SDK is
@@ -145,6 +146,26 @@ def _picture():
     return f"sharpen, noise reduction, local contrast, tone and colour on 5 MP in {seconds:.2f} s"
 
 
+def _beauty():
+    """The face finder (assets/models) is in this build and loads, and every Beauty setting runs."""
+    import numpy as np
+
+    import beauty
+    import picture
+
+    if not beauty.available():
+        raise RuntimeError(f"the face finder did not load from {beauty.MODEL}")
+    image, face = beauty.synthetic_face()
+    beauty.find_faces(image)                    # runs (a drawn face is not a face to it)
+    look = picture.PictureLook(**{"beauty_" + key: 50 for key in beauty.LIMITS})
+    started = time.monotonic()
+    out = beauty.apply(image, look, faces=[face])
+    seconds = time.monotonic() - started
+    if out.shape != image.shape or np.array_equal(out, image):
+        raise RuntimeError("the Beauty settings changed nothing")
+    return f"face finder loaded, every Beauty setting on a face in {seconds:.2f} s"
+
+
 def _bottom(folder):
     import bottom_calibration
     from board_finder import find_separate_boards
@@ -272,6 +293,7 @@ def run(report_path=None) -> int:
         checks.run("panel of boards", _panel)
         checks.run("cut boards + saving + report + search", lambda: _cut(tmp))
         checks.run("picture settings", _picture)
+        checks.run("beauty (faces)", _beauty)
         checks.run("bottom camera", lambda: _bottom(tmp))
         checks.run("SN list from Excel", lambda: _sn_list(tmp))
         checks.run("window", lambda: _window(tmp))

@@ -16,6 +16,8 @@ C = {
     "ok": "#22c55e",
     "warn": "#f5a524",
     "err": "#ef4444",
+    "beauty": "#ff6fae",         # Picture edit -> Beauty
+    "beauty_dim": "#7a2f55",
 }
 
 SANS = ["Segoe UI", "Inter", "Helvetica Neue", "Arial", "sans-serif"]
@@ -135,6 +137,16 @@ QSlider::groove:horizontal {{ background: {C['panel_alt']}; border: 1px solid {C
 QSlider::sub-page:horizontal {{ background: {C['accent_dim']}; border-radius: 3px; }}
 QSlider::handle:horizontal {{ background: {C['accent']}; width: 16px; margin: -6px 0; border-radius: 8px; }}
 QSlider::handle:horizontal:hover {{ background: #6a9fff; }}
+
+/* Picture edit -> Beauty: its own pink look */
+#beautybox {{ background: {C['panel_alt']}; border: 1px solid {C['beauty_dim']}; border-radius: 10px; }}
+#beautybox QLabel {{ background: transparent; }}
+#beautycaption {{ color: {C['beauty']}; font-size: 8.5pt; font-weight: 700; letter-spacing: 1.5px; }}
+#beautybox QSlider::sub-page:horizontal {{ background: {C['beauty_dim']}; }}
+#beautybox QSlider::handle:horizontal {{ background: {C['beauty']}; }}
+#beautybox QSlider::handle:horizontal:hover {{ background: #ff9cc8; }}
+QPushButton[variant="beauty"] {{ border-color: {C['beauty_dim']}; color: {C['beauty']}; }}
+QPushButton[variant="beauty"]:checked {{ background: {C['beauty_dim']}; border-color: {C['beauty']}; color: {C['text']}; }}
 
 QProgressBar {{ background: {C['panel_alt']}; border: none; border-radius: 5px; max-height: 10px; min-height: 10px; }}
 QProgressBar::chunk {{ background: {C['warn']}; border-radius: 5px; }}

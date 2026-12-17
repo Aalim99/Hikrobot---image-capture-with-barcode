@@ -16,7 +16,10 @@ before it is saved:
   sharpen         0..3: unsharp mask amount, on the brightness only (no colour fringes)
   sharpen_radius  0.5..3 px: the size of the detail sharpened
 
-applied in that order (grain is removed before sharpening can make it
+and the Beauty settings (beauty.py, just for fun): beauty_smooth, beauty_bright,
+beauty_tone, beauty_blush, beauty_lips, beauty_eyes, beauty_big_eyes and
+beauty_slim, done first, on the faces found in the picture only. The others are
+applied in the order above (grain is removed before sharpening can make it
 worse). The default changes nothing, and apply() then hands back the very
 same picture, so the saved files are exactly what they were before.
 
@@ -32,6 +35,7 @@ from dataclasses import asdict, dataclass, fields
 
 import cv2
 
+import beauty
 from barcode_image import EVEN_LIGHT_TILE, tone_table
 
 # denoise level -> (bilateral diameter in frame px, colour sigma, space sigma). Measured on a soft,
@@ -42,7 +46,8 @@ DENOISE = {1: (7, 25.0, 3.0), 2: (9, 45.0, 4.0)}
 
 # field -> (lowest, highest)
 LIMITS = {"sharpen": (0.0, 3.0), "sharpen_radius": (0.5, 3.0), "denoise": (0, 2), "even_light": (0.0, 4.0),
-          "brightness": (-100, 100), "contrast": (0.5, 2.0), "gamma": (0.3, 3.0), "saturation": (0.0, 2.0)}
+          "brightness": (-100, 100), "contrast": (0.5, 2.0), "gamma": (0.3, 3.0), "saturation": (0.0, 2.0),
+          **{"beauty_" + key: limits for key, limits in beauty.LIMITS.items()}}
 
 
 @dataclass(frozen=True)
@@ -55,6 +60,15 @@ class PictureLook:
     contrast: float = 1.0
     gamma: float = 1.0
     saturation: float = 1.0
+    # Beauty (faces only, beauty.py)
+    beauty_smooth: int = 0
+    beauty_bright: int = 0
+    beauty_tone: int = 0
+    beauty_blush: int = 0
+    beauty_lips: int = 0
+    beauty_eyes: int = 0
+    beauty_big_eyes: int = 0
+    beauty_slim: int = 0
 
     @classmethod
     def from_dict(cls, data) -> "PictureLook":
@@ -87,7 +101,12 @@ class PictureLook:
     def active(self) -> bool:
         """Changes the picture at all (a radius without sharpening changes nothing)."""
         return self.sharpen > 0 or bool(self.denoise) or self.even_light > 0 or self.brightness != 0 \
-            or self.contrast != 1.0 or self.gamma != 1.0 or self.saturation != 1.0
+            or self.contrast != 1.0 or self.gamma != 1.0 or self.saturation != 1.0 or self.beauty
+
+    @property
+    def beauty(self) -> bool:
+        """Any Beauty setting is on."""
+        return beauty.active(self)
 
     def summary(self) -> str:
         """In words, for the live view, the log and log.txt: e.g. "noise reduction light, sharpen 1.2"."""
@@ -107,6 +126,8 @@ class PictureLook:
         if self.sharpen:
             parts.append(f"sharpen {self.sharpen:g}" + (f" ({self.sharpen_radius:g} px)"
                                                         if self.sharpen_radius != 1.0 else ""))
+        if self.beauty:
+            parts.append(beauty.summary(self))
         return ", ".join(parts)
 
 
@@ -117,7 +138,7 @@ def apply(bgr, look: PictureLook, scale: float = 1.0):
     image's size relative to the full frame (the live view's is smaller)."""
     if look is None or not look.active:
         return bgr
-    out = bgr
+    out = beauty.apply(bgr, look) if look.beauty else bgr
     if look.denoise in DENOISE:
         diameter, colour, space = DENOISE[look.denoise]
         diameter = int(round(diameter * scale)) | 1
