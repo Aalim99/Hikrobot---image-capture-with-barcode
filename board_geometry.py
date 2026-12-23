@@ -68,6 +68,13 @@ class BoardBox:
         grow = 2 * fraction * min(self.size)
         return BoardBox(self.center, (self.size[0] + grow, self.size[1] + grow), self.axis, self.source)
 
+    def unpadded(self, fraction: float) -> "BoardBox":
+        """The box before padded(fraction): the board's real edges."""
+        if fraction <= 0:
+            return self
+        grow = 2 * fraction * min(self.size) / (1 + 2 * fraction)
+        return BoardBox(self.center, (self.size[0] - grow, self.size[1] - grow), self.axis, self.source)
+
     def moved(self, dx: float, dy: float) -> "BoardBox":
         return BoardBox((self.center[0] + dx, self.center[1] + dy), self.size, self.axis, self.source)
 
@@ -181,6 +188,17 @@ def learn(samples, previous=None, keep: int = 40):
     arr["history"] = history
     arr["samples"] = len(history)
     return arr
+
+
+def mirrored(geometry):
+    """Learned geometry for the picture flipped: the code still reads in its
+    own direction, the board is on the other side of that line."""
+    if not geometry:
+        return geometry
+    out = {**geometry, "dy": -geometry["dy"]}
+    if "history" in geometry:
+        out["history"] = [{**s, "dy": -s["dy"]} for s in geometry["history"]]
+    return out
 
 
 def project(geometry, det):

@@ -37,6 +37,7 @@ all gives up after SHOT_GIVE_UP_SECONDS. Either way one shot is one capture.
 
 Feed it with observe() whenever a scan finishes and call tick() on a timer.
 """
+from collections import Counter
 from dataclasses import dataclass
 
 from board_tracker import Scene
@@ -99,6 +100,7 @@ class CaptureEngine:
         self.current_key = None
         self.countdown_end = 0.0
         self.last_captured_key = None
+        self._any_order = False    # the picture was turned since: its boards may come in another order
         self.last_seen_time = None
 
         self.scene = EMPTY_SCENE
@@ -155,6 +157,21 @@ class CaptureEngine:
         self._observed_at = None
         self._problem_since = None
 
+    def forget_order(self):
+        """The top picture was turned: the same boards are now read in another
+        order. The scene captured last stays captured whatever their order."""
+        self._any_order = True
+
+    def _captured(self, key) -> bool:
+        """`key` is the scene captured last (see _filled_in)."""
+        old = self.last_captured_key
+        if _filled_in(key, old):
+            return True
+        if not self._any_order or key is None or old is None:
+            return False
+        return (len(key[1]) == len(old[1]) and old[0] in ("", key[0])
+                and not Counter(sn for sn in old[1] if not sn.startswith("?")) - Counter(key[1]))
+
     def start(self):
         self.running = True
 
@@ -197,6 +214,7 @@ class CaptureEngine:
     def begin_capture(self, key, now: float):
         """Record that a capture of scene `key` was requested (auto or manual)."""
         self.last_captured_key = key
+        self._any_order = False
         self.last_seen_time = now
         self._saving = True
         self.shot = False
@@ -255,7 +273,7 @@ class CaptureEngine:
             if ready is None:
                 self._cancel_countdown()
                 return self._incomplete(now, scene)
-            if _filled_in(ready, self.last_captured_key):
+            if self._captured(ready):
                 self._cancel_countdown()
                 return Tick(Status("already", scene))
 
@@ -271,7 +289,7 @@ class CaptureEngine:
                                fraction=1 - remaining / max(self.capture_delay, 0.001)))
 
         # WATCHING
-        if ready is not None and not blocked and not _filled_in(ready, self.last_captured_key):
+        if ready is not None and not blocked and not self._captured(ready):
             self._start_countdown(ready, now)
             return Tick(Status("countdown", scene, remaining=self.capture_delay, fraction=0.0))
 

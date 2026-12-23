@@ -265,7 +265,8 @@ class SettingsDialog(QDialog):
     def _show_calibration(self, new=False):
         calibration = bottom_calibration.Calibration.from_dict(self._calibration)
         if calibration is None:
-            text = "Not calibrated: only the whole bottom picture is saved, not each board's bottom."
+            text = ("Not calibrated: each board's bottom is found by itself once the bottom view is flipped / turned "
+                    "to look like the top view (the buttons above the live view).")
         else:
             summary = calibration.summary()
             text = (f"New: {summary}. Kept when you press Save." if new

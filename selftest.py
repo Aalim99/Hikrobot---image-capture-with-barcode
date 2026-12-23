@@ -207,8 +207,20 @@ def _bottom(folder):
                                bottom_bgr=below(image), bottom_mapping=calibration.h)
     if len(saved.bottom_boards) != len(SIX) or not all(path.is_file() for _, path in saved.bottom_boards):
         raise RuntimeError(f"{len(saved.bottom_boards)} of {len(SIX)} bottom crops written")
+
+    # and without a calibration: the bottom view flipped to look like the top one, the boards tell where they are
+    from bottom_match import match
+    from orientation import Orientation
+
+    view = Orientation(0, True)
+    outlines = find_separate_boards(*Frame(view.apply(below(image)), BGR).preview(1600))
+    found = match([b.box for b in scene.boards], outlines)
+    expected = bottom_calibration.to_bottom(view.matrix(BOTTOM_SIZE) @ truth, [b.center for b in scene.boards])
+    far = np.linalg.norm(bottom_calibration.to_bottom(found.h, [b.center for b in scene.boards]) - expected, axis=1)
+    if len(found.pairs) != len(SIX) or far.max() > 15:
+        raise RuntimeError(f"without a calibration: {found.summary()}, {far.max():.0f} px off")
     return (f"calibrated from {len(places)} places (error {calibration.error_px:.1f} px, {off:.1f} px at the "
-            f"corners), {len(saved.bottom_boards)} bottom crops saved")
+            f"corners), {len(saved.bottom_boards)} bottom crops saved; without a calibration {len(found.pairs)} boards matched")
 
 
 def _sn_list(folder):

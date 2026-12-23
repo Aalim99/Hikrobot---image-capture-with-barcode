@@ -26,7 +26,7 @@ serial number. A whole panel or a batch of cut boards is handled at once:
 - writes a daily **capture report** (CSV for Excel) and **finds any SN** again (Ctrl+F),
 - with a **second camera under a glass plate** (switched on per product), also saves the
   **bottom** of the product, taken together with the top picture: the whole bottom picture
-  and, once calibrated, **each board's bottom in its SN folder** (see
+  and **each board's bottom in its SN folder** (see
   [Two cameras](#two-cameras-top-and-bottom)),
 - keeps an **error/event log**, and comes as a ready-made **Windows .exe**.
 
@@ -75,6 +75,15 @@ serial number. A whole panel or a batch of cut boards is handled at once:
 > **"Bottom camera not ready"**, capture ditahan; **Capture anyway** = simpan atas sahaja.
 > **Picture edit (F4)** ada **TOP / BOTTOM**: setting sendiri untuk gambar bawah. Barcode
 > dibaca dari kamera atas sahaja. Lampu bawah kaca: dari tepi, elak pantulan kamera dalam kaca.
+>
+> **Rotate / flip + padankan bottom (2.2.0):** butang **⟲ ⟳ ⇆ ⇅** atas live view pusing / terbalikkan
+> gambar kamera yang tengah **besar** (klik gambar kecil untuk tukar kamera). Gambar yang disimpan ikut
+> sama macam di skrin; scan area dan calibration ikut berpusing sendiri. **Tanpa calibrate pun** setiap
+> board bottom boleh masuk folder SN yang betul: flip/rotate view **BOTTOM** sampai susunan board nampak
+> **sama macam TOP** (selalunya sekali **⇆**), nanti keluar **"BOTTOM · 6 of 6 matched"** dan outline + SN
+> yang sama atas board bottom. Kali pertama, letak satu board di satu penjuru dan pastikan ia di penjuru
+> yang sama dalam dua-dua view. Kalau app tak pasti (**NOT MATCHED**), crop bottom tak disimpan
+> langsung daripada tersilap folder; gambar penuh bottom tetap disimpan.
 >
 > **Beauty (2.1.0, suka-suka):** dalam **Picture edit (F4)** tekan **✨ Beauty** → keluar
 > setting muka: Smooth skin, Brighter skin, Skin tone, Blush, Lip colour, Bright eyes, Bigger
@@ -479,7 +488,7 @@ settings.
 
 ```
 {output}/BATCH_12349524/BATCH_12349524_attempt_1_bottom.jpg   the bottom camera's whole picture
-{output}/12349524/12349524_attempt_1_bottom.jpg               board's bottom (once calibrated)
+{output}/12349524/12349524_attempt_1_bottom.jpg               board's bottom (matched or calibrated)
 {output}/1234T56T7654321-000626/01_12349524/12349524_attempt_1_bottom.jpg     the same, panel mode
 ```
 
@@ -632,13 +641,39 @@ the pictures as always; a **second Hikrobot camera under the glass** takes the p
 4. **Profiles… →** the product → tick **Capture the bottom too (bottom camera)** → **Save**.
    Choose that product: the bottom camera opens and shows small in the corner of the live
    view (**BOTTOM**). Click it to make it big; click the small top view to swap back.
-5. **Calibrate** (once, and again after moving a camera): see below.
+5. **Turn the bottom view to look like the top view** (⟲ ⟳ ⇆ ⇅), or **calibrate**: see below.
+
+### Rotate / flip a view
+
+**⟲ ⟳ ⇆ ⇅** above the live view turn the picture of the camera shown **big**: 90° left, 90°
+right, flip left - right, flip top - bottom. Each camera keeps its own setting. The picture is
+turned as it comes from the camera, so the **saved pictures are as shown**, and the scan area,
+the outlines and a calibration move along (nothing has to be drawn or calibrated again).
+Barcodes are read in a flipped picture too. Not available during Barcode edit / Picture edit.
+
+### Each board's bottom without calibrating
+
+The bottom camera looks up, so its picture is a **mirror image** of the top one. Make the bottom
+big and flip / rotate it until the boards lie as in the top view (usually one **⇆**). The app then
+finds the outlines in the bottom picture, recognises the pattern of the top boards in them and
+puts the same outline and SN on each: **BOTTOM · 6 of 6 matched**. Every capture then saves each
+board's bottom in its SN folder. A board not found in the bottom picture gets its place from the
+others.
+
+![The bottom view flipped to look like the top: each bottom board has its SN](docs/bottom-matched.png)
+
+- **Check it once**: put one board in a corner; it must be in the same corner in both views.
+  Equal boards in a regular pattern look the same upside down, and the app cannot tell.
+- When it is not sure (**NOT MATCHED**, with the reason when the bottom view is big), **no**
+  board's bottom is saved, rather than one in the wrong folder; the whole bottom picture still is.
+- It needs boards lying **separately** on a plain background in both pictures. For boards joined in
+  a panel, or a busy background under the glass, calibrate: a calibration always comes first.
 
 ### Calibrate: each board's own bottom
 
-Without calibration the app saves the bottom camera's **whole picture** only. Calibrated, it
-also cuts out **each board's bottom** and saves it in that board's SN folder, and the big
-bottom view shows every board's outline and SN (a quick check that it is still right).
+Calibrated, the app knows where every spot of the glass is in the bottom picture, whatever
+lies on it: it cuts out **each board's bottom** and saves it in that board's SN folder, and the
+big bottom view shows every board's outline and SN (a quick check that it is still right).
 
 ![Calibrate: one board at several places on the glass; both cameras side by side](docs/calibrate.png)
 
@@ -662,7 +697,7 @@ glass), tick **Click the board in the bottom picture myself** and click its midd
 
 A calibration belongs to one pair of cameras at one resolution each: after a camera is
 changed, or its picture size is, the app says *calibrate again* (on the Bottom camera tab,
-in the log, and in the capture's log.txt) and saves the whole bottom picture only.
+in the log, and in the capture's log.txt) and matches the boards by their pattern instead (above).
 
 ### What is saved
 
@@ -672,7 +707,7 @@ The top files are unchanged. The bottom ones have the same names plus `_bottom`:
 |---|---|
 | `…_attempt_1_bottom.jpg` next to `…_attempt_1_full.jpg` | The bottom camera's whole picture |
 | `…_attempt_1_bottom_original.jpg` | Only with a bottom Picture edit setting on: the camera's picture before it |
-| `<SN>/<SN>_attempt_N_bottom.jpg` (panel mode: `<PANEL>/01_<SN>/…`) | That board's bottom (calibrated), with the same N as its top picture |
+| `<SN>/<SN>_attempt_N_bottom.jpg` (panel mode: `<PANEL>/01_<SN>/…`) | That board's bottom (matched or calibrated), with the same N as its top picture |
 | `…_01_NOT_READ_bottom.jpg` | The bottom of a board whose code was not read |
 
 Each board's bottom is **turned over left to right**, like the board in your hand turned over,
@@ -702,6 +737,7 @@ edit*.
 | *Choose the bottom camera in Settings → Bottom camera* | No device chosen yet, see step 3 |
 | The top camera's live view stutters with both cameras | Lower the bottom camera's frame rate (2 fps), or put it on another USB controller |
 | *Calibrate…* is greyed out | Choose a product with *Capture the bottom too* first (the camera opens then) |
+| **BOTTOM · NOT MATCHED** | Make the bottom big to read why: flip / rotate it to look like the top view, spread the boards out, light the bottom so every board stands out, or calibrate |
 | The outlines in the bottom view miss the boards | A camera or the glass moved: calibrate again |
 | *Bottom crops: not made - calibrated for … pictures* | A camera or its resolution changed: calibrate again |
 | The bottom picture shows the camera or lamp mirrored | Move the light further to the side, darken under the glass |

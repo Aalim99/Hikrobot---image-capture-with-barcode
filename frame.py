@@ -43,18 +43,26 @@ BAYER_PLANES = {
     "BayerGR8": ((0, 1), (0, 0), (1, 0)),
     "BayerGB8": ((1, 0), (0, 0), (0, 1)),
 }
+# The 2x2 cell itself, row by row (GenICam names its top row, then R and B are opposite).
+BAYER_LAYOUT = {
+    "BayerRG8": ("RG", "GB"),
+    "BayerBG8": ("BG", "GR"),
+    "BayerGR8": ("GR", "BG"),
+    "BayerGB8": ("GB", "RG"),
+}
 MONO = "Mono8"
 BGR = "BGR8"
 
 
 class Frame:
-    def __init__(self, data, pixel_format, frame_id=0, timestamp=0.0):
+    def __init__(self, data, pixel_format, frame_id=0, timestamp=0.0, mirrored=False):
         if pixel_format not in BAYER_TO_BGR and pixel_format not in (MONO, BGR):
             raise ValueError(f"unsupported pixel format: {pixel_format}")
         self.data = data
         self.pixel_format = pixel_format
         self.frame_id = frame_id
         self.timestamp = timestamp
+        self.mirrored = mirrored      # flipped by the operator (orientation.py): text and codes are mirror images
 
     @property
     def width(self) -> int:

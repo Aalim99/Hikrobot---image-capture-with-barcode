@@ -344,6 +344,6 @@ def test_calibrate_keeps_the_new_calibration_for_save_and_cancel_keeps_the_old(f
 def test_calibrate_needs_the_bottom_camera_open_and_is_not_for_the_demo(fake, make_dialog):
     dialog = make_dialog(None, settings())
     assert not dialog.calibrate_btn.isEnabled()
-    assert dialog.calibration_status.text().startswith("Not calibrated: only the whole bottom picture is saved")
+    assert dialog.calibration_status.text().startswith("Not calibrated: each board's bottom is found by itself once")
     demo = make_dialog(None, settings(), demo=True, on_calibrate=lambda parent: None)
     assert not demo.calibrate_btn.isEnabled()

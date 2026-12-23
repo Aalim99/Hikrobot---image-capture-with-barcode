@@ -27,6 +27,8 @@ DEFAULT_SETTINGS = {
     "white_balance": "camera",    # "camera" = leave as the camera has it, "auto", or "off"
     "gamma_override": False,      # False = leave gamma as the camera has it
     "gamma": 1.0,                 # used when gamma_override is on
+    "rotate": 0,                  # the picture turned right by 0 / 90 / 180 / 270 degrees (orientation.py)...
+    "flip": False,                # ... after swapping left and right
     "acquisition_fps": 10.0,      # cap; full-res 8-bit Bayer is ~26 MB/frame at 26 MP
     "auto_detect": True,          # find the boards and capture by itself; False = only when CAPTURE (F2) is pressed
     "capture_delay_seconds": 1.5,
@@ -53,6 +55,8 @@ BOTTOM_CAMERA_DEFAULTS = {
     "white_balance": "camera",
     "gamma_override": False,
     "gamma": 1.0,
+    "rotate": 0,                  # turned and flipped to look like the top view: then the boards are
+    "flip": False,                # matched with the top ones without a calibration (bottom_match.py)
     "acquisition_fps": 3.0,       # still pictures: leaves the USB bandwidth to the top camera
     "picture": {},                # Picture edit (F4) -> BOTTOM
     "calibration": None,          # which bottom pixels belong to which board (bottom_calibration.py)

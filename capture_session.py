@@ -21,8 +21,8 @@ them and the camera's own full picture is kept too, as ..._attempt_N_original.
 Products that capture the bottom too (the second camera, under the glass)
 add the bottom camera's picture next to _full, as ..._attempt_N_bottom (and
 ..._attempt_N_bottom_original with Picture edit settings for the bottom).
-Once the bottom camera is calibrated (bottom_calibration.py) each board's
-bottom is cut out too, next to its top crop with the same number:
+Once the boards of both pictures are matched (bottom_calibration.py or
+bottom_match.py) each board's bottom is cut out too, next to its top crop with the same number:
     panel mode ON:   {PANEL}/01_{SN}/{SN}_attempt_N_bottom.jpg
     panel mode OFF:  {SN}/{SN}_attempt_N_bottom.jpg
     not read:        ..._attempt_N_02_NOT_READ_bottom.jpg
@@ -170,6 +170,7 @@ class SceneSaved:
     full_image: Path | None = None
     bottom_image: Path | None = None    # the bottom camera's picture, when there is one
     bottom_boards: tuple = ()           # (number, path of that board's bottom crop)
+    bottom_problem: str = ""            # why the boards' bottoms were not cut out ("" = they were, or no bottom)
 
 
 def _first_sn(scene):
@@ -189,6 +190,7 @@ def save_scene_capture(
     bottom_bgr=None,
     bottom_original_bgr=None,
     bottom_mapping=None,
+    bottom_flipped=False,
 ) -> SceneSaved:
     """Write a multi-board capture; see the layouts in the module docstring.
 
@@ -197,7 +199,8 @@ def save_scene_capture(
     before those settings, kept next to it as `..._original`. `bottom_bgr`
     is the bottom camera's picture (None: no bottom), likewise with
     `bottom_original_bgr`. `bottom_mapping` (the bottom camera's calibration,
-    bottom_calibration.Calibration.h) also cuts out each board's bottom.
+    bottom_calibration.Calibration.h, or bottom_match.Match.h) also cuts out
+    each board's bottom; `bottom_flipped`: the operator flipped that picture.
 
     Boards without an SN (only possible with 'Capture anyway') are saved as
     NOT_READ. Boards with no outline are listed but get no crop - in panel
@@ -236,7 +239,7 @@ def save_scene_capture(
         crop = crop_board(image_bgr, board.box) if board.box is not None else None
         under = None
         if bottom_bgr is not None and bottom_mapping is not None and board.box is not None:
-            under = crop_bottom(bottom_bgr, bottom_mapping, board.box)
+            under = crop_bottom(bottom_bgr, bottom_mapping, board.box, flipped=bottom_flipped)
         name = sanitize_sn(board.sn) if board.sn else "NOT_READ"
         under_path = None
         if panel_mode:
