@@ -43,6 +43,7 @@ def every_problem_the_app_raises():
     ]
     listed = board_checks.apply(tracker_scene([(100, "A1")]), SnList("lot", ["Z9"]))   # not in the list
     scenes.append(listed)
+    scenes.append(board_checks.apply(tracker_scene([(100, "A1")]), captured={"A1": "2026-12-01 08:00:00"}.get))
     scenes.append(board_checks.bottom_check(tracker_scene([(100, "A1")]), "Bottom camera not ready: unplugged"))
     for q in (Quality(2.0, 100.0, 0.05), Quality(20.0, 10.0, 0.0), Quality(20.0, 200.0, 0.05),
               Quality(20.0, 100.0, 0.6)):                                    # blurred, dark, bright, burnt out

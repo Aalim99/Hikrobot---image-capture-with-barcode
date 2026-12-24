@@ -638,6 +638,7 @@ def test_stop_prevents_capture_and_start_resumes(cut_rig):
 
 
 def test_same_boards_are_captured_once_until_taken_away(cut_rig):
+    cut_rig.win._apply_settings({"alert_modes": {"captured_before": alerts.IGNORE}})
     image, _ = cut_scene(SIX, size=SIZE)
     cut_rig.show(image)
     cut_rig.arm()
@@ -1058,7 +1059,13 @@ def capture_good_boards(rig):
     rig.show(image)
     rig.arm()
     assert wait_until(lambda: rig.win.session_count == 1)
+    forget_captured(rig)
     return image, truth
+
+
+def forget_captured(rig):
+    """The boards captured so far are new ones again: for tests that are not about duplicates."""
+    rig.win.sn_history._seen.clear()
 
 
 def take_away(rig):
@@ -1397,8 +1404,11 @@ def test_with_auto_detect_off_the_boards_are_read_and_captured_only_when_capture
     pump(1000)
     assert win.session_count == 1 and idle(win), "one press, one capture"
 
-    # the same boards, still in view, are captured again by the next press: no need to take them away
+    # the same boards, still in view, are read again by the next press: they are duplicates now
     win.start_btn.click()
+    assert wait_until(lambda: manual_rig.status() == "attention")
+    assert win.session_count == 1
+    win.anyway_btn.click()
     assert wait_until(lambda: win.session_count == 2)
     assert (manual_rig.captures / SIX[0] / f"{SIX[0]}_attempt_2.jpg").exists()
 
@@ -1816,6 +1826,7 @@ def test_a_calibration_for_other_cameras_makes_no_crops_and_says_why_once(both_r
         both_rig.arm()
         assert wait_until(lambda: win.session_count == attempt)
         if attempt == 1:
+            forget_captured(both_rig)
             both_rig.show(None)
             pump(900)                                                          # boards taken away
     assert not any(p.name.endswith("_attempt_1_bottom.jpg") and p.parent.name in SIX for p in both_rig.files())
@@ -1920,3 +1931,247 @@ def test_picture_edit_for_a_product_without_the_bottom_shows_no_choice(cut_rig):
     win.picture_btn.click()
     assert win.picture_panel.sides.isHidden() and win.picture_panel.side == "top"
     win.picture_panel.cancel_btn.click()
+
+
+# ---------- Snap and Import image ----------
+
+def press_f6(rig):
+    rig.win.activateWindow()
+    QTest.keyClick(rig.win.find_entry, Qt.Key_F6)
+
+
+def log_file(rig):
+    return (rig.captures / f"BATCH_{SIX[0]}" / "log.txt").read_text(encoding="utf-8")
+
+
+def choose_files(monkeypatch, *paths):
+    """The file dialogs return `paths` in turn ("" = Cancel); returns the titles asked."""
+    queue, asked = list(paths), []
+
+    def dialog(parent, title, *_):
+        asked.append(title)
+        return str(queue.pop(0)), ""
+
+    monkeypatch.setattr(main_window_module.QFileDialog, "getOpenFileName", dialog)
+    return asked
+
+
+def save_picture(path, image):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    cv2.imencode(path.suffix, image)[1].tofile(str(path))
+    return path
+
+
+def test_snap_freezes_the_picture_then_reads_and_captures_it(cut_rig):
+    win = cut_rig.win                                   # STOPPED: Snap works all the same
+    image, _ = cut_scene(SIX, size=SIZE, angles=[0] * 6)
+    cut_rig.show(image)
+    pump(300)
+    press_f6(cut_rig)
+    cut_rig.show(None)                                  # the boards are gone the moment after
+    assert "SNAPSHOT" in win._still.name and win.snap_btn.text() == "▶  Live  (F6)"
+    assert wait_until(lambda: win.session_count == 1)
+    assert "SNAPSHOT" in win.live_chip.text()
+    full = read_image(cut_rig.captures / f"BATCH_{SIX[0]}" / f"BATCH_{SIX[0]}_attempt_1_full.jpg")
+    assert np.abs(full.astype(int) - image).mean() < 3
+    assert {r["Trigger"] for r in report_rows(cut_rig)} == {"snapshot (every board read)"}
+
+    assert wait_until(lambda: win._still is None), "back to live by itself once saved"
+    assert win.engine.auto and not win.engine.running, "auto detect as it was: still STOPPED"
+    assert wait_until(lambda: win._have_frame and not win._scene.boards)
+
+
+def test_a_snapshot_with_a_problem_stays_until_it_is_solved(cut_rig):
+    win = cut_rig.win
+    image, _ = cut_scene(SIX, size=SIZE, angles=[0] * 6, unreadable=SIX[5:])
+    cut_rig.show(image)
+    pump(300)
+    win.snap_btn.click()
+    cut_rig.show(None)
+    assert wait_until(lambda: cut_rig.status() == "attention")
+    pump(1000)
+    assert win.session_count == 0 and len(win._scene.boards) == 6
+    FakeDialog.answers = [SIX[5]]
+    win._edit_board(next(b.track_id for b in win._scene.boards if not b.sn))
+    assert wait_until(lambda: win.session_count == 1)
+    assert (cut_rig.captures / SIX[5] / f"{SIX[5]}_attempt_1.jpg").exists()
+
+
+def test_back_to_live_without_saving_and_reading_a_still_again(cut_rig):
+    win = cut_rig.win
+    win.snap_btn.click()                                # an empty table
+    assert wait_until(lambda: cut_rig.status() == "nothing", timeout=12)
+    assert wait_until(lambda: cut_rig.status() == "ready", timeout=12)
+    assert win._still is not None and wait_until(lambda: "read this picture again" in win.detail_label.text())
+    win.start_btn.click()
+    assert win.engine.shot
+    QTest.keyClick(win, Qt.Key_Escape)
+    assert win._still is None and win.engine.auto and cut_rig.files() == []
+
+
+def test_boards_just_captured_live_are_no_duplicates_after_a_look_at_a_snapshot(cut_rig):
+    win = cut_rig.win
+    image, _ = cut_scene(SIX, size=SIZE, angles=[0] * 6)
+    cut_rig.show(image)
+    pump(300)
+    cut_rig.arm()
+    win.snap_btn.click()
+    assert wait_until(lambda: win.session_count == 1)
+    assert wait_until(lambda: win._still is None)
+    assert wait_until(lambda: cut_rig.status() == "already")
+    pump(1500)
+    assert win.session_count == 1 and not win.alert.isVisible(), "they still lie there: neither again nor an alert"
+
+
+def test_snap_without_a_camera_picture_says_so(cut_rig):
+    cut_rig.camera.connected, cut_rig.camera.error = False, "unplugged"
+    cut_rig.win.snap_btn.click()
+    assert cut_rig.win._still is None and cut_rig.boxes[-1][0] == "warning"
+
+
+def test_snap_takes_both_cameras_pictures(both_rig):
+    win = both_rig.win
+    like_the_top(win)
+    image, _ = cut_scene(SIX, size=SIZE, angles=[0] * 6)
+    both_rig.show(image)
+    pump(700)
+    win.snap_btn.click()
+    both_rig.show(None)
+    both_rig.under.unplug()                             # neither camera matters any more
+    assert wait_until(lambda: win.session_count == 1)
+    for sn in SIX:
+        assert (both_rig.captures / sn / f"{sn}_attempt_1_bottom.jpg").exists()
+
+
+def test_a_snapshot_without_the_bottom_is_held_never_mixed_with_a_later_bottom(both_rig):
+    win = both_rig.win
+    image, _ = cut_scene(SIX, size=SIZE, angles=[0] * 6)
+    both_rig.show(image)
+    both_rig.under.unplug()
+    pump(300)
+    win.snap_btn.click()
+    both_rig.under.open()
+    assert wait_until(lambda: both_rig.status() == "attention")
+    assert "Bottom camera not ready" in " ".join(win._scene.problems)
+    win.anyway_btn.click()
+    assert wait_until(lambda: win.session_count == 1)
+    assert not both_rig.files("*_bottom.jpg")
+
+
+def test_import_reads_and_captures_a_picture_file_without_a_camera(cut_rig, tmp_path, monkeypatch):
+    win = cut_rig.win
+    cut_rig.camera.connected, cut_rig.camera.error = False, "unplugged"
+    image, _ = cut_scene(SIX, size=(2600, 1800), angles=[0] * 6)
+    asked = choose_files(monkeypatch, save_picture(tmp_path / "in" / "photo.png", image))
+    win.import_btn.click()
+    assert wait_until(lambda: win.session_count == 1)
+    assert len(asked) == 1, "a top-only product asks for no bottom"
+    assert win.view.frame_size == (2600, 1800)
+    assert {r["Trigger"] for r in report_rows(cut_rig)} == {"imported picture (every board read)"}
+    assert "imported from" in log_file(cut_rig) and "photo.png" in log_file(cut_rig)
+    assert win.profile.geometry is None and win.profile.quality_ref is None, "it teaches nothing about the camera"
+    assert wait_until(lambda: win._still is None)
+    assert wait_until(lambda: not win._have_frame)
+
+
+def test_a_file_that_is_no_picture_is_refused(cut_rig, tmp_path, monkeypatch):
+    bad = tmp_path / "bad.jpg"
+    bad.write_text("text")
+    choose_files(monkeypatch, bad)
+    cut_rig.win.import_btn.click()
+    assert cut_rig.win._still is None and cut_rig.boxes[-1][0] == "critical"
+    choose_files(monkeypatch, "")
+    cut_rig.win.import_btn.click()
+    assert cut_rig.win._still is None
+
+
+def test_a_saved_capture_can_be_imported_again_with_its_bottom(both_rig, monkeypatch):
+    win = both_rig.win
+    like_the_top(win)
+    image, _ = cut_scene(SIX, size=SIZE, angles=[0] * 6)
+    both_rig.show(image)
+    pump(700)
+    both_rig.arm()
+    assert wait_until(lambda: win.session_count == 1)
+    forget_captured(both_rig)
+    both_rig.show(None)
+    folder = both_rig.captures / f"BATCH_{SIX[0]}"
+    asked = choose_files(monkeypatch, folder / f"BATCH_{SIX[0]}_attempt_1_full.jpg")
+    win.import_btn.click()
+    assert len(asked) == 1, "its own bottom picture is taken without asking"
+    assert wait_until(lambda: win.session_count == 2)
+    before, after = (read_image(folder / f"BATCH_{SIX[0]}_attempt_{n}_bottom.jpg") for n in (1, 2))
+    assert np.abs(before.astype(int) - after).mean() < 3, "not turned a second time"
+    for sn in SIX:
+        assert (both_rig.captures / sn / f"{sn}_attempt_2_bottom.jpg").exists()
+
+
+def test_import_without_a_bottom_picture_saves_the_top_only(both_rig, tmp_path, monkeypatch):
+    image, _ = cut_scene(SIX, size=SIZE, angles=[0] * 6)
+    asked = choose_files(monkeypatch, save_picture(tmp_path / "in" / "photo.png", image), "")
+    both_rig.win.import_btn.click()
+    assert len(asked) == 2
+    assert wait_until(lambda: both_rig.win.session_count == 1)
+    assert not both_rig.files("*_bottom.jpg")
+    assert "no bottom picture was imported" in log_file(both_rig)
+
+
+def test_settings_saved_while_a_snapshot_is_shown_keep_it(cut_rig):
+    win = cut_rig.win
+    win.snap_btn.click()
+    win._apply_settings({"jpeg_quality": 90})
+    assert win._still is not None and not win.engine.auto
+    win._reconnect()
+    assert win._still is None and win.engine.auto
+
+
+# ---------- SNs captured before ----------
+
+def test_boards_captured_before_are_held_and_can_be_captured_anyway(cut_rig):
+    win = cut_rig.win
+    image, _ = cut_scene(SIX, size=SIZE, angles=[0] * 6)
+    cut_rig.show(image)
+    cut_rig.arm()
+    assert wait_until(lambda: win.session_count == 1)
+    pump(1500)
+    assert not win.alert.isVisible(), "the boards just captured still lie there: no alert"
+    take_away(cut_rig)
+    cut_rig.show(image)
+    assert wait_until(lambda: win.alert.isVisible())
+    assert f"Board 1: SN {SIX[0]} was already captured (" in win.alert_text.text()
+    pump(700)
+    assert win.session_count == 1
+    win.alert_anyway_btn.click()
+    assert wait_until(lambda: win.session_count == 2)
+    assert "was already captured" in report_rows(cut_rig)[6]["Problems"]
+
+
+def test_boards_captured_before_the_app_was_started_are_known(qapp, tmp_path, monkeypatch):
+    from datetime import datetime
+    row = dict.fromkeys(capture_report.COLUMNS, "")
+    row.update(Date="2026-12-01", Time="08:00:00", Capture="BATCH_X", SN=SIX[2])
+    capture_report._append(capture_report.report_path(tmp_path / "captures", datetime(2026, 12, 1)),
+                           [list(row.values())])
+    rig = make_rig(qapp, tmp_path, monkeypatch, Profile(name="Cut product", panel_enabled=False))
+    try:
+        image, _ = cut_scene(SIX, size=SIZE, angles=[0] * 6)
+        rig.show(image)
+        rig.arm()
+        assert wait_until(lambda: rig.status() == "attention")
+        assert [b.issues for b in rig.win._scene.boards] == [(), (), ("captured_before",), (), (), ()]
+        rig.win._apply_settings({"output_dir": str(tmp_path / "other")})     # nothing captured there yet
+        assert wait_until(lambda: rig.win.session_count == 1)
+    finally:
+        rig.win.close()
+
+
+def test_a_typed_sn_captured_before_asks_first(cut_rig):
+    win = cut_rig.win
+    cut_rig.arm()
+    for answer, count in ((None, 1), (QMessageBox.No, 1), (QMessageBox.Yes, 2)):
+        QUESTION["answer"] = answer
+        win.manual_entry.setText("12340077")
+        win._manual_capture()
+        assert wait_until(lambda: win.session_count == count and not win.engine.saving)
+        assert [k for k, _ in cut_rig.boxes].count("question") == (0 if answer is None else
+                                                                  1 if answer == QMessageBox.No else 2)

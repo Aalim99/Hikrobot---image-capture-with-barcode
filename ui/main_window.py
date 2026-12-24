@@ -1,5 +1,5 @@
 """The operator window: live view with numbered boards, scan-area editing,
-product profiles, SN list, Start/Stop, operator alerts, history and search."""
+product profiles, SN list, Start/Stop, Snap / Import image, operator alerts, history and search."""
 import dataclasses
 import time
 from collections import deque
@@ -39,6 +39,7 @@ import picture as picture_mod
 import quality
 import roi as roi_mod
 import sn_list as sn_list_module
+import still as still_mod
 from barcode_scanner import BACKEND_NAME
 from board_tracker import BoardTracker, Scene, SceneBoard, with_buffer
 from capture_engine import CaptureEngine
@@ -46,6 +47,7 @@ from capture_session import sanitize_sn
 from hik_camera import CameraSettings, HikCamera
 from orientation import Orientation, TurnedCamera, turn_box
 from profiles import ProfileStore
+from sn_history import SnHistory
 from ui.barcode_edit_panel import BarcodeEditPanel
 from ui.calibrate_dialog import CalibrateDialog
 from ui.live_stage import LiveStage
@@ -199,6 +201,7 @@ class MainWindow(QMainWindow):
         # the pictures, flipped / turned as the operator set each view: everything that looks at one takes these
         self.top_pictures = TurnedCamera(camera, Orientation.from_settings(settings))
         self.bottom_pictures = TurnedCamera(bottom_camera, Orientation.from_settings(bottom))
+        self._still = None               # still.Still: a snapshot or imported picture is shown and read, not the live view
         self._bottom_matched = None      # the newest ui.workers.BottomMatched for the boards in view
         self._bottom_job = None
         self._set_exclusions()
@@ -225,6 +228,7 @@ class MainWindow(QMainWindow):
         self.session_boards = 0     # boards in those captures
         self.history = []           # (time, title, attempt, boards)
         self.sn_list = self._load_sn_list()
+        self.sn_history = SnHistory(settings["output_dir"])     # the SNs captured before
 
         self._scene = Scene()
         self._geometry_samples = []
@@ -296,6 +300,7 @@ class MainWindow(QMainWindow):
         QShortcut(QKeySequence("F3"), self, activated=self._toggle_edit)
         QShortcut(QKeySequence("F4"), self, activated=self._toggle_picture_edit)
         QShortcut(QKeySequence("F5"), self, activated=self._reconnect)
+        QShortcut(QKeySequence("F6"), self, activated=self._snap_pressed)
         QShortcut(QKeySequence("Escape"), self, activated=self._escape)
         QShortcut(QKeySequence.Find, self, activated=self._open_search)
 
@@ -419,7 +424,8 @@ class MainWindow(QMainWindow):
         layout.setSpacing(10)
 
         bar = QHBoxLayout()
-        bar.addWidget(_caption("LIVE VIEW"))
+        self.live_caption = _caption("LIVE VIEW")
+        bar.addWidget(self.live_caption)
         self.camera_title = QLabel(self.camera.title)
         self.camera_title.setObjectName("hint")
         bar.addWidget(self.camera_title)
@@ -533,7 +539,18 @@ class MainWindow(QMainWindow):
         side.setFixedWidth(SIDEBAR_WIDTH)
         layout = QVBoxLayout(side)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(14)
+        layout.setSpacing(10)
+
+        pictures = QHBoxLayout()
+        pictures.setSpacing(10)
+        self.snap_btn = _button("", None, self._snap_pressed)
+        self.import_btn = _button("Import image…", None, self._import_pressed)
+        self.import_btn.setToolTip("Read and capture the boards in a picture from a file (jpg, png, bmp, tif).\n"
+                                   "Works without a camera too.")
+        for button in (self.snap_btn, self.import_btn):
+            button.setMinimumHeight(38)
+            pictures.addWidget(button, 1)
+        layout.addLayout(pictures)
 
         counter = _card()
         box = QVBoxLayout(counter)
@@ -790,6 +807,13 @@ class MainWindow(QMainWindow):
             self.start_btn.setText("▶  START   (F2)")
             _set_variant(self.start_btn, "start")
         self.start_btn.setEnabled(not editing)
+        self.snap_btn.setText("◉  Snap  (F6)" if self._still is None else "▶  Live  (F6)")
+        _set_variant(self.snap_btn, "primary" if self._still is None else "editing")
+        self.snap_btn.setToolTip("Take the picture first, then read its barcodes and capture it: the picture stays "
+                                 "still meanwhile" if self._still is None
+                                 else "Leave this picture and show the camera again (Esc)")
+        self.snap_btn.setEnabled(not editing)
+        self.import_btn.setEnabled(not editing)
 
         barcode, picture = self._edit_kind == "barcode", self._edit_kind == "picture"
         if barcode:
@@ -875,7 +899,8 @@ class MainWindow(QMainWindow):
         elif status.kind == "stopped":
             detail = "Press START (F2) to begin capturing"
         elif status.kind == "ready":
-            detail = "Press CAPTURE (F2) to read the boards in view and capture them"
+            detail = ("Press CAPTURE (F2) to read the boards in view and capture them" if self._still is None else
+                      "Press CAPTURE (F2) to read this picture again, or F6 to go back to live")
         elif status.kind == "looking":
             detail = "Reading the boards in view…"
         elif status.kind == "nothing":
@@ -935,7 +960,10 @@ class MainWindow(QMainWindow):
             self.beep_timer.stop()
 
     def _update_live_chip(self, now):
-        if not self.camera.connected:
+        if self._still is not None:
+            text = QFontMetrics(self.live_chip.font()).elidedText(self._still.name, Qt.ElideMiddle, 220)
+            colour = "warn"
+        elif not self.camera.connected:
             text, colour = "OFFLINE", "err"
         elif not self._have_frame:
             text, colour = "STARTING", "warn"
@@ -954,6 +982,8 @@ class MainWindow(QMainWindow):
             text = "  ·  ".join(parts)
         self.live_chip.setText(text)
         self.live_chip.setStyleSheet(f"color: {C[colour]}; font-weight: 700; font-size: 9pt;")
+        self.camera_title.setVisible(self._still is None)
+        self.live_caption.setText("LIVE VIEW" if self._still is None else "STILL PICTURE")
         title = self.camera.title
         if self.camera_title.text() != title:
             self.camera_title.setText(title)
@@ -982,7 +1012,8 @@ class MainWindow(QMainWindow):
         bottom camera) and each problem's alert mode; shown in the live view."""
         scene = self.tracker.scene(self.profile.panel_enabled, self.profile.expected_boards, self.profile.sn_rule())
         scene = with_buffer(scene, self.profile.outline_buffer)
-        scene = board_checks.apply(scene, self.sn_list, self.profile.quality_ref, quality_on=True)
+        scene = board_checks.apply(scene, self.sn_list, self.profile.quality_ref, quality_on=True,
+                                   captured=self._captured_lookup(scene))
         self._bottom_problem_seen = self._bottom_problem()
         scene = board_checks.bottom_check(scene, self._bottom_problem_seen)
         self._scene = alerts.apply(scene, self.alert_modes)
@@ -990,6 +1021,14 @@ class MainWindow(QMainWindow):
         self._show_bottom_boards()
         self._render_boards()
         return self._scene
+
+    def _captured_lookup(self, scene):
+        """What tells which SNs of `scene` were captured before, for board_checks.apply.
+        None while only boards just captured are in view: they still lie there."""
+        just = self.engine.last_captured_key
+        if just is not None and {b.sn for b in scene.boards if b.sn} <= set(just[1]):
+            return None
+        return self.sn_history.find
 
     def _refresh_scene(self, now, raw_detected=True, unreadable=False):
         self.engine.observe(now, self._checked_scene(), raw_detected, unreadable)
@@ -1075,7 +1114,7 @@ class MainWindow(QMainWindow):
         now = time.monotonic()
         self._log_camera_state()
         self._show_bottom_state()
-        if not self.camera.connected:
+        if self._still is None and not self.camera.connected:
             self._have_frame = False
             self.view.show_offline("NO SIGNAL", self.camera.error or "camera not connected")
         elif not self._have_frame:
@@ -1090,10 +1129,14 @@ class MainWindow(QMainWindow):
         if tick.capture is not None:
             ignored = sorted({alerts.BY_KEY[p.kind].label for p in tick.capture.ignored})
             how = "automatic" if self.engine.auto else "CAPTURE button"
+            if self._still is not None:
+                how = "imported picture" if self._still.imported else "snapshot"
             self._request_capture(tick.capture, f"{how} (ignored: {', '.join(ignored)})" if ignored
                                   else f"{how} (every board read)")
         if tick.status.kind == "nothing" and self._shown_shot:
             LOG.info("CAPTURE: %s", tick.status.detail)
+        if self._still is not None and self._still.saved and tick.status.kind == "ready":
+            self._go_live()                 # saved, and shown long enough
         self._set_reading(self.engine.wants_scans(now) and self._edit_kind != "picture", now)
         if self.engine.shot != self._shown_shot:
             self._refresh_buttons()
@@ -1114,6 +1157,10 @@ class MainWindow(QMainWindow):
         return alerts.modes_from(self.settings)
 
     def _blocked_reason(self):
+        if not self.sn_history.ready and self.alert_modes["captured_before"] != alerts.IGNORE:
+            return "still reading which SNs were captured before"
+        if self._still is not None:
+            return None
         if not self.camera.connected:
             return "camera offline"
         if self.camera.latest() is None:
@@ -1142,7 +1189,7 @@ class MainWindow(QMainWindow):
     def _learn_quality(self, scene):
         """Boards of this capture with nothing wrong teach the product's normal picture."""
         good = [b.quality for b in scene.boards
-                if b.quality is not None and b.sn and not b.issues and not b.ignored]
+                if b.quality is not None and b.sn and not set(b.issues + b.ignored) - {"captured_before"}]
         if good:
             self.profile.quality_ref = quality.learn(good, self.profile.quality_ref)
             self._save_profiles(tell=False)
@@ -1155,11 +1202,13 @@ class MainWindow(QMainWindow):
             return
         if panel_mode is None:
             panel_mode = self.profile.panel_enabled
-        if not panel_mode and self.tracker.strategy == "outlines":
-            self._learn_geometry()
-        self._learn_quality(scene)
+        still = self._still
+        if still is None or not still.imported:      # a picture from elsewhere is not this camera's normal
+            if not panel_mode and self.tracker.strategy == "outlines":
+                self._learn_geometry()
+            self._learn_quality(scene)
         details = {
-            **self.camera.details(),
+            **(self.camera.details() if still is None else still.details),
             "Trigger": trigger,
             "Product profile": self.profile.name,
             "Scan area": self._scan_area_text(),
@@ -1194,12 +1243,15 @@ class MainWindow(QMainWindow):
         problem = self._bottom_problem()
         frame = None if problem else self.bottom_pictures.latest()
         if frame is None:
-            details["Bottom"] = f"not captured ({problem or 'no picture'})"
-            LOG.warning("Capture without the bottom picture: %s", problem or "no picture")
+            why = problem or ("no bottom picture was imported" if self._still is not None else "no picture")
+            details["Bottom"] = f"not captured ({why})"
+            LOG.warning("Capture without the bottom picture: %s", why)
             return None
-        for label, value in self.bottom_camera.details().items():
+        still = self._still
+        for label, value in (self.bottom_camera.details() if still is None else still.bottom_details).items():
             details["Bottom camera" if label == "Camera" else f"Bottom {label[0].lower()}{label[1:]}"] = value
-        details["Bottom taken"] = f"{frame.timestamp - top_frame.timestamp:+.2f} s from the top picture"
+        if still is None or not still.imported:
+            details["Bottom taken"] = f"{frame.timestamp - top_frame.timestamp:+.2f} s from the top picture"
         if self.bottom_pictures.orientation.active:
             details["Bottom rotate / flip"] = self.bottom_pictures.orientation.summary()
         look = self.bottom_look
@@ -1360,6 +1412,8 @@ class MainWindow(QMainWindow):
 
     def calibration_problem(self, top_size, bottom_size):
         """Why the calibration cannot be used for pictures of these sizes (None: it can)."""
+        if self._still is not None and self._still.imported:
+            return "imported pictures are not matched by the calibration (it is for the cameras as they stand now)"
         calibration = self.bottom_calibration
         if calibration is None:
             return "the bottom camera is not calibrated (Settings -> Bottom camera -> Calibrate)"
@@ -1396,6 +1450,9 @@ class MainWindow(QMainWindow):
             self._save_sn_list()
             self._render_sn_list()
         self._before = (None, "")
+        self.sn_history.add([sn for _, sn, _ in saved.boards], title, datetime.now())
+        if self._still is not None:
+            self._still.saved = True
         self.engine.report_saved(title, saved.attempt, time.monotonic())
 
     # ---------- SN list ----------
@@ -1547,9 +1604,17 @@ class MainWindow(QMainWindow):
                 LOG.info("Single board typed: %s is not in the SN list; not captured", sn)
                 return
             LOG.info("Single board typed: %s is not in the SN list; captured anyway", sn)
+        before = self.sn_history.find(sn)
+        if before and self.alert_modes["captured_before"] != alerts.IGNORE:
+            answer = self._modal(lambda: QMessageBox.question(
+                self, "SN already captured", f"{sn} was already captured ({before}).\n\n"
+                "Capture it again as a new attempt?", QMessageBox.Yes | QMessageBox.No, QMessageBox.No))
+            if answer != QMessageBox.Yes:
+                LOG.info("Single board typed: %s was already captured (%s); not captured again", sn, before)
+                return
         LOG.info("Single board typed: %s", sn)
         scene = board_checks.apply(Scene((SceneBoard(1, -1, sn, "manual"),), None, "off", (), True, ("", (sn,))),
-                                   self.sn_list)
+                                   self.sn_list, captured=self.sn_history.find)
         scene = alerts.apply(board_checks.bottom_check(scene, self._bottom_problem()), self.alert_modes)
         self.engine.begin_capture(scene.key, time.monotonic())
         self._request_capture(scene, "manual entry", panel_mode=False)
@@ -1666,6 +1731,10 @@ class MainWindow(QMainWindow):
         not ready: ..."), or None - also None for a product without the bottom."""
         if not self.wants_bottom:
             return None
+        if self._still is not None:
+            if self._still.imported or self._still.has_bottom:
+                return None                 # an imported top picture may come without a bottom one
+            return self._still.bottom_problem or "Bottom camera not ready: no bottom picture with this snapshot"
         camera = self.bottom_camera
         if not camera.connected:
             return f"Bottom camera not ready: {camera.error or 'not connected'}"
@@ -1689,7 +1758,12 @@ class MainWindow(QMainWindow):
             elif self._bottom_connected:
                 LOG.warning("Bottom camera disconnected: %s", self.bottom_camera.error or "no reason given")
             self._bottom_connected = connected
-        if not connected:
+        if self._still is not None:
+            if not self._still.has_bottom:
+                self._bottom_have_frame = False
+                self.bottom_view.show_offline("NO BOTTOM PICTURE", "imported without one" if self._still.imported
+                                              else "the bottom camera was not ready")
+        elif not connected:
             self._bottom_have_frame = False
             self.bottom_view.show_offline("NO SIGNAL", self.bottom_camera.error or "bottom camera not connected")
         elif not self._bottom_have_frame:
@@ -1764,6 +1838,103 @@ class MainWindow(QMainWindow):
             LOG.info("CAPTURE pressed")
             self._set_reading(False, now)      # start from nothing: only what is read from now on counts
             self._set_reading(True, now)
+        self._refresh_buttons()
+
+    # ---------- snapshot / imported picture ----------
+
+    def _snap_pressed(self):
+        """Snap: freeze the cameras' newest pictures, then read and capture that
+        still. Pressed again: back to live."""
+        if self._editing or self._dialog_open or self.engine.saving:
+            return
+        if self._still is not None:
+            self._go_live()
+            return
+        top = self.camera.latest() if self.camera.connected else None
+        if top is None:
+            self._modal(lambda: QMessageBox.warning(self, "Snap", "There is no picture from the camera to take."))
+            return
+        problem = self._bottom_problem()
+        bottom = self.bottom_camera.latest() if self.wants_bottom and problem is None else None
+        name = f"SNAPSHOT  {datetime.now():%H:%M:%S}"
+        self._show_still(still_mod.Still(
+            name, details={**self.camera.details(), "Taken": "with Snap"}, bottom_problem=problem or "",
+            bottom_details=self.bottom_camera.details() if bottom is not None else {}), top, bottom)
+
+    def _import_pressed(self):
+        """Import image: read and capture the boards in a picture file (and the
+        bottom's, for a product that captures the bottom)."""
+        if self._editing or self._dialog_open or self.engine.saving:
+            return
+        path = self._ask_picture(f"Import a picture of {self.profile.name}", self.settings["output_dir"])
+        if not path:
+            return
+        under = None
+        if self.wants_bottom:
+            under = still_mod.bottom_file(path) or self._ask_picture(
+                "Its bottom picture (Cancel: without the bottom)", str(Path(path).parent))
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        error = ""
+        try:
+            top = still_mod.read_picture(path, self.top_pictures.orientation)
+            bottom = still_mod.read_picture(under, self.bottom_pictures.orientation) if under else None
+        except still_mod.PictureError as exc:
+            error = str(exc)
+        finally:
+            QApplication.restoreOverrideCursor()
+        if error:
+            LOG.warning("Picture not imported: %s", error)
+            self._modal(lambda: QMessageBox.critical(self, "Picture not imported", error))
+            return
+        self._show_still(still_mod.Still(
+            f"IMPORTED  {Path(path).name}", imported=True, details={"Camera": f"none - imported from {path}"},
+            bottom_details={"Camera": f"none - imported from {under}"} if under else {}), top, bottom)
+        self.view.fit()
+        self.bottom_view.fit()
+
+    def _ask_picture(self, title, folder):
+        path, _ = self._modal(lambda: QFileDialog.getOpenFileName(self, title, folder, still_mod.PICTURE_FILES))
+        return path
+
+    def _show_still(self, still, top, bottom):
+        """`top` and `bottom` (camera frames; bottom may be None) in place of the
+        live pictures; read at once and captured like a CAPTURE press: when
+        every board is read, or held with the alert."""
+        now = time.monotonic()
+        still.captured_key = self.engine.last_captured_key if self._still is None else self._still.captured_key
+        still.has_bottom = bottom is not None
+        self._still = still
+        self.top_pictures.hold(top)
+        self.bottom_pictures.hold(bottom)
+        LOG.info("%s (%dx%d%s): reading it", still.name, top.width, top.height,
+                 f", bottom {bottom.width}x{bottom.height}" if bottom is not None else "")
+        self._set_bottom_job(None)
+        self.engine.set_auto(False)
+        self.engine.arm_shot(now)
+        self._set_reading(False, now)      # what was read from the live view does not count
+        self._set_reading(True, now)
+        self._refresh_buttons()
+
+    def _go_live(self):
+        """Leave the still: the cameras' pictures again, and auto detect as it is set."""
+        still, self._still = self._still, None
+        if still is None:
+            return
+        now = time.monotonic()
+        self.top_pictures.release()
+        self.bottom_pictures.release()
+        self._have_frame = self._bottom_have_frame = False
+        self._set_bottom_job(None)
+        self._set_reading(False, now)
+        self.engine.set_auto(bool(self.settings["auto_detect"]))
+        # the boards captured last may still lie there: they are not new ones
+        if not still.saved:
+            self.engine.last_captured_key = still.captured_key
+        self.engine.last_seen_time = now
+        if still.imported:
+            self.view.fit()
+            self.bottom_view.fit()
+        LOG.info("Back to the live view")
         self._refresh_buttons()
 
     def _set_reading(self, on, now):
@@ -1848,6 +2019,8 @@ class MainWindow(QMainWindow):
             self._finish_edit(False)
         elif self._edit_kind == "picture":
             self._finish_picture_edit(False)
+        elif not self._dialog_open and not self.engine.saving:
+            self._go_live()
 
     # ---------- Picture edit ----------
 
@@ -2004,7 +2177,8 @@ class MainWindow(QMainWindow):
         dual = self.stage.dual
         dialog = SettingsDialog(self, self.settings, demo=self.demo, on_balance_once=self.camera.balance_once,
                                 on_balance_bottom=self.bottom_camera.balance_once if dual else None,
-                                on_calibrate=self._calibrate if dual and not self.demo else None)
+                                on_calibrate=self._calibrate if dual and not self.demo and self._still is None
+                                else None)
         if self._modal(dialog.exec):
             self._apply_settings(dialog.values())
 
@@ -2024,7 +2198,10 @@ class MainWindow(QMainWindow):
         self.engine.capture_delay = old["capture_delay_seconds"]
         self.engine.lost_reset = old["barcode_lost_reset_seconds"]
         self.engine.alert_delay = old["alert_delay_seconds"]
-        if bool(old["auto_detect"]) != self.engine.auto:
+        if self.sn_history.output_dir != old["output_dir"]:
+            self.sn_history.close()
+            self.sn_history = SnHistory(old["output_dir"])
+        if self._still is None and bool(old["auto_detect"]) != self.engine.auto:
             self.engine.set_auto(bool(old["auto_detect"]))
             self._set_reading(self.engine.wants_scans(time.monotonic()), time.monotonic())
             self._refresh_buttons()
@@ -2058,6 +2235,7 @@ class MainWindow(QMainWindow):
             self.bottom_camera.apply_settings(CameraSettings.from_dict(bottom))
 
     def _reconnect(self):
+        self._go_live()
         LOG.info("Reconnecting the camera")
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
@@ -2102,6 +2280,7 @@ class MainWindow(QMainWindow):
             thread.wait(3000)
         self.pool.waitForDone(15000)   # let any image still being written finish
         self.report_timer.stop()
+        self.sn_history.close()
         if self.report.flush():
             self.report.dump_waiting()
         self.camera.close()
