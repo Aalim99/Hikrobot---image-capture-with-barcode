@@ -1691,6 +1691,118 @@ def test_with_a_calibration_each_board_gets_its_bottom_and_the_bottom_view_shows
         assert np.hypot(*(np.array(shown[t["sn"]].box.center) - where)) < 12    # on the board in the bottom picture
 
 
+def like_the_top(win):
+    """The operator flips the bottom view so that it looks like the top view (it is a mirror image)."""
+    win.stage.set_bottom_big(True)
+    win.turn_btns[2].click()                                     # flip left - right
+    win.stage.set_bottom_big(False)
+
+
+def test_without_a_calibration_the_bottom_boards_are_matched_once_the_view_looks_like_the_top(both_rig):
+    import bottom_calibration as bc
+    win = both_rig.win
+    image, truth = cut_scene(SIX, size=SIZE, angles=[0, 5, -5, 10, 0, -10])
+    both_rig.show(image)
+    assert wait_until(lambda: "NOT MATCHED" in win.bottom_view._caption)
+    assert "rotate / flip the bottom view until it looks like the top view" in win.bottom_view.toolTip()
+    like_the_top(win)
+    assert config.load_settings()["bottom_camera"]["flip"] is True and not win.top_pictures.orientation.active
+    assert wait_until(lambda: win.bottom_view._caption == "BOTTOM · 6 of 6 matched"
+                      and all(b.sn for b in win.bottom_view._scene.boards)), win.bottom_view._caption
+
+    view = win.bottom_pictures.orientation.matrix((2048, 1536)) @ both_rig.under.mapping()
+    shown = {b.sn: b for b in win.bottom_view._scene.boards}
+    for t in truth:                                               # each SN on its own board
+        assert np.hypot(*(np.array(shown[t["sn"]].box.center) - bc.to_bottom(view, [t["center"]])[0])) < 12
+
+    both_rig.arm()
+    assert wait_until(lambda: win.session_count == 1)
+    under = both_rig.under.latest().data
+    for t in truth:
+        sn = t["sn"]
+        bottom = read_image(both_rig.captures / sn / f"{sn}_attempt_1_bottom.jpg")
+        board = next(b for b in win._scene.boards if b.sn == sn)
+        expected = bc.crop_bottom(under, both_rig.under.mapping(), board.box)      # the true place, print readable
+        assert np.abs(np.subtract(bottom.shape[:2], expected.shape[:2])).max() < 12
+        expected = cv2.resize(expected, (bottom.shape[1], bottom.shape[0]))
+        assert float(np.mean(cv2.absdiff(bottom, expected))) < 8
+    log = (both_rig.captures / f"BATCH_{SIX[0]}" / "log.txt").read_text(encoding="utf-8")
+    assert "Bottom crops: matched with the top by the boards' places: 6 of 6 outlines found" in log
+    assert "Bottom rotate / flip: flipped left-right" in log
+    whole = read_image(both_rig.captures / f"BATCH_{SIX[0]}" / f"BATCH_{SIX[0]}_attempt_1_bottom.jpg")
+    assert float(np.mean(cv2.absdiff(whole, cv2.flip(under, 1)))) < 5             # saved as it is shown
+
+
+def test_a_bottom_that_cannot_be_matched_is_not_saved_under_any_sn(both_rig, monkeypatch):
+    win = both_rig.win
+    like_the_top(win)
+    image, _ = cut_scene(SIX, size=SIZE, angles=[0] * 6)
+    both_rig.show(image)
+    assert wait_until(lambda: "6 of 6" in win.bottom_view._caption)
+    other, _ = cut_scene(SIX[:2], size=SIZE, angles=[0] * 2)
+    made = both_rig.under.latest
+    monkeypatch.setattr(both_rig.under, "latest", lambda: Frame(cv2.resize(other, (2048, 1536)), BGR,
+                                                                frame_id=made().frame_id, timestamp=time.time()))
+    assert wait_until(lambda: "NOT MATCHED" in win.bottom_view._caption) and win.bottom_view._scene is None
+    both_rig.arm()
+    assert wait_until(lambda: win.session_count == 1)
+    assert not list((both_rig.captures / SIX[0]).glob("*_bottom.jpg"))
+    assert "Bottom crops: not made - " in (both_rig.captures / f"BATCH_{SIX[0]}" / "log.txt").read_text(encoding="utf-8")
+
+
+def test_turning_the_views_keeps_the_calibration(both_rig):
+    import bottom_calibration as bc
+    win = both_rig.win
+    calibrate(both_rig)
+    image, truth = cut_scene(SIX, size=SIZE, angles=[0] * 6)
+    both_rig.show(image)
+    win.turn_btns[1].click()                                      # the top: 90 degrees right
+    like_the_top(win)
+    top, bottom = win.top_pictures.orientation, win.bottom_pictures.orientation
+    assert wait_until(lambda: win.view.frame_size == (SIZE[1], SIZE[0]) and win.bottom_view._scene is not None
+                      and len(win.bottom_view._scene.boards) == 6 and all(b.sn for b in win.bottom_view._scene.boards))
+    shown = {b.sn: b for b in win.bottom_view._scene.boards}
+    seen = {b.sn: b for b in win._scene.boards}
+    for t in truth:
+        middle = (*t["center"], 1)
+        assert np.hypot(*(np.array(seen[t["sn"]].box.center) - (top.matrix(SIZE) @ middle)[:2])) < 12
+        where = bc.to_bottom(bottom.matrix((2048, 1536)) @ both_rig.under.mapping(), [t["center"]])[0]
+        assert np.hypot(*(np.array(shown[t["sn"]].box.center) - where)) < 12
+
+
+def test_rotating_the_top_view_turns_the_scan_area_and_the_saved_picture_but_captures_nothing_again(cut_rig):
+    win = cut_rig.win
+    win._apply_scan_area(Roi(0.0, 0.0, 1.0, 0.5))
+    image, _ = cut_scene(SIX, size=SIZE, angles=[0] * 6)
+    cut_rig.show(image)
+    win.turn_btns[1].click()
+    assert win.profile.scan_area == [0.5, 0.0, 0.5, 1.0]          # the upper half is the right half now
+    win.turn_btns[1].click()
+    assert win.profile.scan_area == [0.0, 0.5, 1.0, 0.5]
+    assert config.load_settings()["rotate"] == 180
+    cut_rig.arm()
+    assert wait_until(lambda: win.session_count == 1)
+    assert [b.sn for b in win._scene.boards] == [SIX[2], SIX[1], SIX[0]]       # numbered as they are seen
+    batch = cut_rig.captures / f"BATCH_{SIX[2]}"
+    full = read_image(batch / f"BATCH_{SIX[2]}_attempt_1_full.jpg")
+    assert float(np.mean(cv2.absdiff(full, cv2.rotate(image, cv2.ROTATE_180)))) < 5
+    assert "Rotate / flip: turned 180° right" in (batch / "log.txt").read_text(encoding="utf-8")
+
+    win.turn_btns[0].click()                                      # turned while they lie there: the same boards
+    win.turn_btns[0].click()
+    assert wait_until(lambda: [b.sn for b in win._scene.boards] == SIX[:3])
+    pump(1200)
+    assert win.session_count == 1
+
+
+def test_the_view_is_not_turned_while_editing(cut_rig):
+    win = cut_rig.win
+    win.edit_btn.click()
+    win.turn_btns[1].click()
+    assert not win.top_pictures.orientation.active
+    win.cancel_btn.click()
+
+
 def test_a_calibration_for_other_cameras_makes_no_crops_and_says_why_once(both_rig, caplog):
     caplog.set_level(logging.INFO, logger="barcode")
     win = both_rig.win
@@ -1729,7 +1841,7 @@ def test_calibrate_from_settings_opens_with_both_cameras(both_rig, monkeypatch):
 
     monkeypatch.setattr(main_window_module, "CalibrateDialog", FakeCalibrate)
     result = win._calibrate("settings dialog")
-    assert seen == {"parent": "settings dialog", "top": both_rig.camera, "bottom": both_rig.under,
+    assert seen == {"parent": "settings dialog", "top": win.top_pictures, "bottom": win.bottom_pictures,
                     "tolerance": win.profile.background_tolerance, "current": None}
     assert result is not None and result.made == "demo"
 

@@ -24,13 +24,14 @@ until it is calibrated again. A camera that is MOVED cannot be noticed: the
 live view's bottom outlines then miss the boards - calibrate again.
 """
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 
 import cv2
 import numpy as np
 
 from board_geometry import upright_transform
+from orientation import Orientation, between
 
 MIN_PLACES = 4            # a homography needs 4 point pairs
 RANSAC_FROM = 5           # from this many places a place that does not fit is left out
@@ -54,6 +55,21 @@ class Calibration:
     made: str = ""             # date, YYYY-MM-DD
     top_serial: str = ""
     bottom_serial: str = ""
+    top_view: Orientation = Orientation()       # how each picture was flipped / turned when it was made
+    bottom_view: Orientation = Orientation()
+
+    def turned(self, top_view, bottom_view) -> "Calibration":
+        """The same calibration for the pictures flipped / turned as given:
+        rotating a view needs no new calibration."""
+        if (top_view, bottom_view) == (self.top_view, self.bottom_view):
+            return self
+        top = between(self.top_view, top_view, self.top_size)
+        bottom = between(self.bottom_view, bottom_view, self.bottom_size)
+        h = bottom @ self.h @ np.linalg.inv(top)
+        places = tuple((tuple(to_bottom(top, [t])[0]), tuple(to_bottom(bottom, [b])[0])) for t, b in self.places)
+        return replace(self, h=h, places=places, top_view=top_view, bottom_view=bottom_view,
+                       top_size=top_view.size(self.top_view.size(self.top_size)),
+                       bottom_size=bottom_view.size(self.bottom_view.size(self.bottom_size)))
 
     @property
     def good(self) -> bool:
@@ -81,7 +97,8 @@ class Calibration:
                 "top_size": list(self.top_size), "bottom_size": list(self.bottom_size),
                 "places": [[*map(float, top), *map(float, bottom)] for top, bottom in self.places],
                 "used": list(self.used), "error_px": round(float(self.error_px), 3), "made": self.made,
-                "top_serial": self.top_serial, "bottom_serial": self.bottom_serial}
+                "top_serial": self.top_serial, "bottom_serial": self.bottom_serial,
+                "top_view": self.top_view.to_settings(), "bottom_view": self.bottom_view.to_settings()}
 
     @classmethod
     def from_dict(cls, data):
@@ -94,8 +111,9 @@ class Calibration:
             used = tuple(bool(u) for u in data.get("used", (True,) * len(places)))
             calibration = cls(h, tuple(int(v) for v in data["top_size"]), tuple(int(v) for v in data["bottom_size"]),
                               places, used, float(data.get("error_px", 0.0)), str(data.get("made", "")),
-                              str(data.get("top_serial", "")), str(data.get("bottom_serial", "")))
-        except (KeyError, TypeError, ValueError, IndexError):
+                              str(data.get("top_serial", "")), str(data.get("bottom_serial", "")),
+                              *(Orientation.from_settings(data.get(key) or {}) for key in ("top_view", "bottom_view")))
+        except (KeyError, TypeError, ValueError, IndexError, AttributeError):
             return None
         if h.shape != (3, 3) or not np.all(np.isfinite(h)) or len(calibration.top_size) != 2 \
                 or len(calibration.bottom_size) != 2 or len(used) != len(places):
@@ -167,11 +185,22 @@ def local_scale(h, point) -> float:
     return math.sqrt(area) if area > 0 else 1.0
 
 
-def crop_bottom(bottom_bgr, h, box, margin: float = 0.0):
+def is_mirror(h, point) -> bool:
+    """Whether `h` swaps left and right near `point`."""
+    x, y = point
+    p, px, py = to_bottom(h, [(x, y), (x + 1.0, y), (x, y + 1.0)])
+    return (px[0] - p[0]) * (py[1] - p[1]) - (px[1] - p[1]) * (py[0] - p[0]) < 0
+
+
+def crop_bottom(bottom_bgr, h, box, margin: float = 0.0, flipped: bool = False):
     """The bottom of the board in top BoardBox `box`: cut out of the bottom
     picture upright like its top crop (board_geometry.crop_board), at the
     bottom camera's own resolution, and turned over left to right so that
-    the underside reads as it does in the hand. Outside the picture: white."""
+    the underside reads as it does in the hand. Outside the picture: white.
+
+    `flipped`: the bottom picture was flipped by the operator (Frame.mirrored).
+    The camera itself sees the underside reading normally, so the crop is
+    turned over exactly when it would otherwise come out as a mirror image."""
     matrix, out_w, out_h = upright_transform(box, margin)
     crop_to_top = np.vstack([cv2.invertAffineTransform(matrix), (0.0, 0.0, 1.0)])
     scale = local_scale(h, box.center)
@@ -180,4 +209,4 @@ def crop_bottom(bottom_bgr, h, box, margin: float = 0.0):
     crop_to_bottom = np.asarray(h, dtype=np.float64) @ crop_to_top @ to_crop_px
     crop = cv2.warpPerspective(bottom_bgr, crop_to_bottom, size, flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP,
                                borderMode=cv2.BORDER_CONSTANT, borderValue=(255, 255, 255))
-    return cv2.flip(crop, 1)
+    return cv2.flip(crop, 1) if is_mirror(h, box.center) != flipped else crop

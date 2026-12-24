@@ -263,14 +263,22 @@ def reads_type(formats, symbology: str) -> bool:
         return True
 
 
-def decode_detections(frame_bgr, formats=None, look=None) -> list[Detection]:
+def decode_detections(frame_bgr, formats=None, look=None, mirrored=False) -> list[Detection]:
     """Decode every readable code in the image (BGR or grey), keeping its
     position. `formats` (from formats_for) limits the barcode types looked
     for; None looks for every type. `look` (barcode_image.Look) adjusts the
-    decoder's copy of the picture first (the product's Barcode edit)."""
+    decoder's copy of the picture first (the product's Barcode edit).
+    `mirrored`: the picture was flipped (Frame.mirrored). Not every type can be
+    read as a mirror image (a Data Matrix cannot), so it is flipped back for
+    the decoder; the positions returned are in the picture given."""
     if look is not None and look.active:
         frame_bgr = barcode_image.apply(barcode_image.to_gray(frame_bgr), look)
-    return _decode(frame_bgr, formats)
+    if not mirrored:
+        return _decode(frame_bgr, formats)
+    last = frame_bgr.shape[1] - 1
+    return [Detection(d.text, (last + 1 - d.rect[0] - d.rect[2], *d.rect[1:]), d.symbology,
+                      tuple((last - x, y) for x, y in d.corners))
+            for d in _decode(cv2.flip(frame_bgr, 1), formats)]
 
 
 def decode_barcodes(frame_bgr) -> list[str]:
@@ -301,12 +309,12 @@ def scan_frame(frame, roi_pixels=None, check_unreadable=True, formats=None, look
     if image is None:
         return ScanResult([], None)
 
-    decoded = decode_detections(image, formats, look)
+    decoded = decode_detections(image, formats, look, frame.mirrored)
     unreadable = None
     if not decoded and check_unreadable:
         found = locate_unreadable_barcode(image)
         if found is not None and formats is not None:
-            decoded = decode_detections(image, None, look)
+            decoded = decode_detections(image, None, look, frame.mirrored)
         if found is not None and not decoded:
             unreadable = _shift(found, left, top)
     detections = [
@@ -351,7 +359,7 @@ def read_upright(frame, box, margin: float = 0.03, formats=None, look=None) -> l
                 float(back[1, 0] * x + back[1, 1] * y + back[1, 2] + top))
 
     found = []
-    for d in decode_detections(upright, formats, look):
+    for d in decode_detections(upright, formats, look, frame.mirrored):
         quad = d.corners
         if not quad:  # a backend without corners: the rect's, in reading order
             x, y, w, h = d.rect

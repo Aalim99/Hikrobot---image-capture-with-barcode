@@ -14,10 +14,13 @@ VisionWorker  newest frame -> one board_reader scan (codes, outlines, boards
               A scan of many boards can take a good part of a second: the live
               view does not wait for it, and the outlines catch up with a board
               that moves at the scan rate.
+BottomMatcher newest bottom frame -> the boards' outlines in it, paired with the
+              boards on top (bottom_match.py), while there is no calibration.
 SceneSaveTask converts the full frame, crops every board, writes the files,
               then adds the capture's rows to the day's report.
 """
 import copy
+import dataclasses
 import threading
 import time
 from collections import deque
@@ -30,11 +33,13 @@ from PySide6.QtCore import QObject, QRunnable, QThread, Signal
 
 import app_log
 import barcode_image
+import bottom_match
 import capture_report
 import picture as picture_mod
 import quality
 import roi as roi_mod
 from barcode_scanner import scan_frame
+from board_finder import find_separate_boards
 from board_reader import BoardReader, tilt_degrees
 from capture_session import save_scene_capture
 from profiles import Profile
@@ -50,6 +55,7 @@ PICTURE_FULL_RES_MAX = 4_000_000  # Picture edit: a sharp cut up to this many pi
                                   # resolution (exactly the saved pixels); a bigger one after shrinking it
 UNREADABLE_PROBE_INTERVAL = 0.4   # the "barcode present but unreadable?" probe is slower
 MIN_CYCLE = 0.04                  # never spin faster than ~25 scans/s
+BOTTOM_CYCLE_S = 0.25              # the bottom outlines are looked for at most this often
 BASELINE_EVERY_S = 1.0            # Barcode edit: the codes read without the settings, counted this often
 
 
@@ -257,13 +263,13 @@ class VisionWorker(QThread):
         last_id = None
         last_probe = 0.0
         while not self.isInterruptionRequested():
+            generation = self.generation     # before the frame: one taken before a change must not pass as new
             frame = self._camera.latest()
             if frame is None or frame.frame_id == last_id:
                 self.msleep(15)
                 continue
             last_id = frame.frame_id
             started = time.monotonic()
-            generation = self.generation
             probe = started - last_probe >= UNREADABLE_PROBE_INTERVAL
             if probe:
                 last_probe = started
@@ -323,6 +329,59 @@ class VisionWorker(QThread):
         return VisionResult(frame.frame_id, (frame.width, frame.height), tuned=(codes, self._baseline[2]))
 
 
+def match_bottom(frame, top_boxes, tolerance):
+    """The boards of the bottom `frame` paired with `top_boxes` (BoardBoxes, their
+    real edges): a bottom_match.Match, or MatchError saying why not."""
+    small, scale = frame.preview(PREVIEW_MAX_DIM)
+    return bottom_match.match(top_boxes, find_separate_boards(small, scale, tolerance=tolerance))
+
+
+@dataclass
+class BottomMatched:
+    frame_size: tuple              # of the bottom picture
+    job: object                    # the BottomMatcher.set_job() value it was made for
+    match: object = None           # bottom_match.Match, or None
+    problem: str = ""              # why there is none
+
+
+class BottomMatcher(QThread):
+    """Finds the boards in the bottom camera's newest frame and pairs them with
+    the boards on top, for the outlines in the bottom view. Idle without a job."""
+    matched = Signal(object)       # BottomMatched
+
+    def __init__(self, camera, parent=None):
+        super().__init__(parent)
+        self._camera = camera
+        self._job = None
+        self._errors = app_log.Throttle(app_log.get("bottom"))
+
+    def set_job(self, job):
+        """(the top boards' boxes, background tolerance), or None: nothing to do."""
+        self._job = job
+
+    def run(self):
+        done = None
+        while not self.isInterruptionRequested():
+            job, frame = self._job, self._camera.latest()
+            if job is None or frame is None or done == (frame.frame_id, id(job)):
+                self.msleep(30)
+                continue
+            started = time.monotonic()
+            done = (frame.frame_id, id(job))
+            result = BottomMatched((frame.width, frame.height), job)
+            try:
+                result.match = match_bottom(frame, *job)
+            except bottom_match.MatchError as exc:
+                result.problem = str(exc)
+            except Exception as exc:  # one odd frame must not kill the thread
+                self._errors.exception(type(exc).__name__, "Matching the bottom failed; carrying on with the next "
+                                       "frame", started)
+                self.msleep(200)
+                continue
+            self.matched.emit(result)
+            self.msleep(max(1, int((BOTTOM_CYCLE_S - (time.monotonic() - started)) * 1000)))
+
+
 class SaveSignals(QObject):
     saved = Signal(object, str)    # SceneSaved, title
     failed = Signal(str, str)      # message, title
@@ -340,7 +399,7 @@ def _through(frame, look):
 class SceneSaveTask(QRunnable):
     def __init__(self, signals, output_dir, scene, frame, panel_mode, details,
                  jpeg_quality, image_format="jpg", report=None, product="", trigger="", picture=None,
-                 bottom=None, bottom_picture=None, bottom_mapping=None):
+                 bottom=None, bottom_picture=None, bottom_mapping=None, bottom_job=None, bottom_problem=""):
         super().__init__()
         self._signals = signals
         self._args = (output_dir, scene, frame, panel_mode, details, jpeg_quality, image_format)
@@ -350,6 +409,26 @@ class SceneSaveTask(QRunnable):
         self._bottom = bottom            # the bottom camera's Frame, or None (no bottom for this capture)
         self._bottom_picture = bottom_picture   # its Picture edit settings
         self._bottom_mapping = bottom_mapping   # calibration: top px -> bottom px, for each board's bottom
+        self._bottom_job = bottom_job           # without one: (top boxes, tolerance), matched on this very picture
+        self._bottom_problem = bottom_problem   # why neither can be done
+
+    def _mapping(self, details):
+        """(top px -> bottom px or None, why None); says in `details` how it was found."""
+        if self._bottom is None or self._bottom_mapping is not None:
+            return self._bottom_mapping, ""
+        problem = self._bottom_problem
+        if self._bottom_job is not None:
+            try:
+                found = match_bottom(self._bottom, *self._bottom_job)
+                details["Bottom crops"] = found.summary()
+                return found.h, ""
+            except bottom_match.MatchError as exc:
+                problem = str(exc)
+            except Exception as exc:     # the pictures are saved all the same
+                app_log.get("save").exception("Matching the bottom failed")
+                problem = f"{type(exc).__name__}: {exc}"
+        details["Bottom crops"] = f"not made - {problem}"
+        return None, problem
 
     def run(self):
         output_dir, scene, frame, panel_mode, details, quality, image_format = self._args
@@ -359,10 +438,13 @@ class SceneSaveTask(QRunnable):
             image, original = _through(frame, self._picture)     # original None: nothing changed
             bottom, bottom_original = (None, None) if self._bottom is None else \
                 _through(self._bottom, self._bottom_picture)
+            mapping, bottom_problem = self._mapping(details)
             saved = save_scene_capture(output_dir, scene, image, panel_mode, details=details,
                                        image_format=image_format, jpeg_quality=quality, when=when,
                                        original_bgr=original, bottom_bgr=bottom,
-                                       bottom_original_bgr=bottom_original, bottom_mapping=self._bottom_mapping)
+                                       bottom_original_bgr=bottom_original, bottom_mapping=mapping,
+                                       bottom_flipped=self._bottom is not None and self._bottom.mirrored)
+            saved = dataclasses.replace(saved, bottom_problem=bottom_problem)
         except Exception as exc:  # OSError (disk/permissions), cv2.error, MemoryError...
             app_log.get("save").exception("Saving %s failed", label)
             self._signals.failed.emit(f"{type(exc).__name__}: {exc}", label)

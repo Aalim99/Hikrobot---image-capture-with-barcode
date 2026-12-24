@@ -32,6 +32,7 @@ import app_log
 import board_checks
 import board_geometry
 import bottom_calibration
+import bottom_match
 import capture_report
 import config as config_module
 import picture as picture_mod
@@ -43,6 +44,7 @@ from board_tracker import BoardTracker, Scene, SceneBoard, with_buffer
 from capture_engine import CaptureEngine
 from capture_session import sanitize_sn
 from hik_camera import CameraSettings, HikCamera
+from orientation import Orientation, TurnedCamera, turn_box
 from profiles import ProfileStore
 from ui.barcode_edit_panel import BarcodeEditPanel
 from ui.calibrate_dialog import CalibrateDialog
@@ -55,7 +57,7 @@ from ui.settings_dialog import SettingsDialog
 from ui.sn_list_dialog import MissingDialog
 from ui.theme import C, mono, pill_style, sans
 from ui.video_view import VideoView, board_colour
-from ui.workers import LiveFeed, SaveSignals, SceneSaveTask, VisionWorker
+from ui.workers import BottomMatcher, LiveFeed, SaveSignals, SceneSaveTask, VisionWorker
 from version import APP_NAME, __version__
 
 LOG = app_log.get("window")
@@ -194,6 +196,11 @@ class MainWindow(QMainWindow):
         if bottom_camera is None:
             bottom_camera = HikCamera(CameraSettings.from_dict(bottom), needs_serial=CHOOSE_BOTTOM)
         self.bottom_camera = bottom_camera
+        # the pictures, flipped / turned as the operator set each view: everything that looks at one takes these
+        self.top_pictures = TurnedCamera(camera, Orientation.from_settings(settings))
+        self.bottom_pictures = TurnedCamera(bottom_camera, Orientation.from_settings(bottom))
+        self._bottom_matched = None      # the newest ui.workers.BottomMatched for the boards in view
+        self._bottom_job = None
         self._set_exclusions()
         self._bottom_opening = False
         self._bottom_have_frame = False
@@ -201,6 +208,7 @@ class MainWindow(QMainWindow):
         self._bottom_problem_seen = None # the bottom camera's problem the scene was last checked with
         self._calibration_warned = None  # why the bottom crops are not made, logged once
         self._calibration_cache = (None, None)   # (stored dict, Calibration) - parsed once per change
+        self._calibration_turned = (None, None, None)   # (Calibration, views, the same for those views)
         self._demo_calibration = None
         if profiles is None:
             profiles = ProfileStore.load(config_module.profiles_path(), legacy_roi=settings.get("roi"))
@@ -257,21 +265,24 @@ class MainWindow(QMainWindow):
         self.view.set_show_codes(bool(settings["show_all_barcodes"]))
         self._show_look()
 
-        self.worker = VisionWorker(camera, self.profile, self)
+        self.worker = VisionWorker(self.top_pictures, self.profile, self)
         self.worker.set_show_all(bool(settings["show_all_barcodes"]))
         self.worker.resultReady.connect(self._on_result)
         # the picture comes from its own thread, so the live view never waits for a scan
-        self.feed = LiveFeed(camera, self)
+        self.feed = LiveFeed(self.top_pictures, self)
         self.feed.pictureReady.connect(self._on_live)
         self.view.viewChanged.connect(lambda area: self.feed.set_view(area))
-        self.bottom_feed = LiveFeed(self.bottom_camera, self)
+        self.bottom_feed = LiveFeed(self.bottom_pictures, self)
         self.bottom_feed.pictureReady.connect(self._on_bottom_live)
         self.bottom_view.viewChanged.connect(lambda area: self.bottom_feed.set_view(area))
+        self.bottom_matcher = BottomMatcher(self.bottom_pictures, self)
+        self.bottom_matcher.matched.connect(self._on_bottom_matched)
         self._on_zoom(self.view.zoom)
         self._set_reading(self.engine.wants_scans(time.monotonic()), time.monotonic())
         self.worker.start()
         self.feed.start()
         self.bottom_feed.start()
+        self.bottom_matcher.start()
         self._sync_bottom()
 
         self.timer = QTimer(self)
@@ -430,6 +441,17 @@ class MainWindow(QMainWindow):
             widget.setToolTip(zoom_tip)
             bar.addWidget(widget)
         bar.addSpacing(16)
+        self.turn_btns = []
+        for text, tip, change in (
+                ("⟲", "Rotate the picture 90° to the left", Orientation.turned_left),
+                ("⟳", "Rotate the picture 90° to the right", Orientation.turned_right),
+                ("⇆", "Flip the picture left - right", Orientation.flipped_sideways),
+                ("⇅", "Flip the picture top - bottom", Orientation.flipped_upside_down)):
+            button = _button(text, "tool", lambda _=False, c=change: self._turn_view(c))
+            button.setToolTip(f"{tip}.\nFor the camera shown big; the saved pictures are turned the same way.")
+            self.turn_btns.append(button)
+            bar.addWidget(button)
+        bar.addSpacing(16)
         self.look_label = QLabel("")     # the product's barcode image settings, when it has any
         self.look_label.setStyleSheet(f"color: {C['accent']}; font-size: 9pt; font-weight: 700;")
         self.look_label.setToolTip("This product's barcode image settings (Barcode edit, F3). They change only "
@@ -437,15 +459,12 @@ class MainWindow(QMainWindow):
         self.look_label.hide()
         bar.addWidget(self.look_label)
         bar.addSpacing(12)
-        decoder = QLabel(f"barcode decoder: {BACKEND_NAME}")
-        decoder.setObjectName("hint")
-        bar.addWidget(decoder)
-        bar.addSpacing(12)
         self.live_chip = QLabel("STARTING")
         self.live_chip.setToolTip("fps: pictures a second in the live view (as many as the camera delivers).\n"
                                   "scans/s: how often the boards' barcodes are read; many boards take longer.\n"
                                   "'camera only N fps' (amber): the camera itself is slow - use a blue USB 3 "
-                                  "port without a hub, and check the exposure time.")
+                                  "port without a hub, and check the exposure time.\n"
+                                  f"Barcode decoder: {BACKEND_NAME}")
         bar.addWidget(self.live_chip)
         layout.addLayout(bar)
 
@@ -981,8 +1000,11 @@ class MainWindow(QMainWindow):
         self._have_frame = True
         self._picture_times.append(time.monotonic())
         self._camera_fps = picture.camera_fps
+        resized = self.view.frame_size != tuple(picture.frame_size)     # the first one, or turned by 90 degrees
         self.view.show_frame(picture.rgb, *picture.frame_size)
         self.view.show_detail(picture.detail, picture.detail_rect)
+        if resized:
+            self.stage.relayout()
 
     def _camera_slow(self, now):
         """The camera itself delivers few frames (USB 2 port, a hub, a long
@@ -1126,7 +1148,7 @@ class MainWindow(QMainWindow):
 
     def _request_capture(self, scene, trigger, panel_mode=None):
         now = time.monotonic()
-        frame = self.camera.latest()
+        frame = self.top_pictures.latest()
         if frame is None:
             self.engine.report_failed("no frame available from the camera", now)
             return
@@ -1142,10 +1164,12 @@ class MainWindow(QMainWindow):
             "Scan area": self._scan_area_text(),
             "Capture delay": f"{self.settings['capture_delay_seconds']:.1f} s",
         }
+        if self.top_pictures.orientation.active:
+            details["Rotate / flip"] = self.top_pictures.orientation.summary()
         if self.picture_look.active:
             details["Picture"] = f"{self.picture_look.summary()} (the camera's picture is kept as ..._original)"
         bottom = self._bottom_frame(frame, details)
-        mapping = None if bottom is None else self._bottom_mapping(frame, bottom, details)
+        mapping, job, problem = (None, None, "") if bottom is None else self._bottom_plan(scene, frame, bottom, details)
         LOG.info("Capture: %s; %d boards (%s)%s%s", trigger, len(scene.boards),
                  ", ".join(b.sn or f"#{b.number} not read" for b in scene.boards),
                  f"; problems: {' | '.join(scene.problems)}" if scene.problems else "",
@@ -1154,7 +1178,7 @@ class MainWindow(QMainWindow):
                                       details, self.settings["jpeg_quality"], self.settings["image_format"],
                                       report=self.report, product=self.profile.name, trigger=trigger,
                                       picture=self.picture_look, bottom=bottom, bottom_picture=self.bottom_look,
-                                      bottom_mapping=mapping))
+                                      bottom_mapping=mapping, bottom_job=job, bottom_problem=problem))
 
     @property
     def bottom_look(self):
@@ -1167,7 +1191,7 @@ class MainWindow(QMainWindow):
         if not self.wants_bottom:
             return None
         problem = self._bottom_problem()
-        frame = None if problem else self.bottom_camera.latest()
+        frame = None if problem else self.bottom_pictures.latest()
         if frame is None:
             details["Bottom"] = f"not captured ({problem or 'no picture'})"
             LOG.warning("Capture without the bottom picture: %s", problem or "no picture")
@@ -1175,6 +1199,8 @@ class MainWindow(QMainWindow):
         for label, value in self.bottom_camera.details().items():
             details["Bottom camera" if label == "Camera" else f"Bottom {label[0].lower()}{label[1:]}"] = value
         details["Bottom taken"] = f"{frame.timestamp - top_frame.timestamp:+.2f} s from the top picture"
+        if self.bottom_pictures.orientation.active:
+            details["Bottom rotate / flip"] = self.bottom_pictures.orientation.summary()
         look = self.bottom_look
         if look.active:
             details["Bottom picture"] = f"{look.summary()} (the camera's picture is kept as ..._bottom_original)"
@@ -1182,8 +1208,18 @@ class MainWindow(QMainWindow):
 
     @property
     def bottom_calibration(self):
-        """The bottom camera's calibration (bottom_calibration.Calibration), or None.
-        The demo cameras come calibrated (a demo never touches the stored one)."""
+        """The bottom camera's calibration for the views as they are flipped /
+        turned now (bottom_calibration.Calibration), or None."""
+        made = self._stored_calibration()
+        if made is None:
+            return None
+        views = (self.top_pictures.orientation, self.bottom_pictures.orientation)
+        if self._calibration_turned[0] is not made or self._calibration_turned[1] != views:
+            self._calibration_turned = (made, views, made.turned(*views))
+        return self._calibration_turned[2]
+
+    def _stored_calibration(self):
+        """The calibration as it was made. The demo cameras come calibrated (a demo never touches the stored one)."""
         if self.demo and hasattr(self.bottom_camera, "calibration"):
             if self._demo_calibration is None:
                 self._demo_calibration = self.bottom_camera.calibration()
@@ -1195,33 +1231,131 @@ class MainWindow(QMainWindow):
 
     def _calibrate(self, parent):
         """Settings -> Bottom camera -> Calibrate: the new calibration, or None (cancelled)."""
-        dialog = CalibrateDialog(parent, self.camera, self.bottom_camera, self.profile.background_tolerance,
+        dialog = CalibrateDialog(parent, self.top_pictures, self.bottom_pictures, self.profile.background_tolerance,
                                  current=self.bottom_calibration)
         if dialog.exec() != CalibrateDialog.Accepted or dialog.calibration is None:
             LOG.info("Bottom camera calibration: cancelled")
             return None
         LOG.info("Bottom camera calibration: %s (kept with Save in Settings)", dialog.calibration.summary())
-        return dialog.calibration
+        return dataclasses.replace(dialog.calibration, top_view=self.top_pictures.orientation,
+                                   bottom_view=self.bottom_pictures.orientation)
 
     def _show_bottom_boards(self):
         """The boards' outlines and numbers in the bottom camera's view, where
-        the calibration puts them: shows at a glance that it still fits."""
+        the calibration (or, without one, the match with the bottom outlines)
+        puts them: shows at a glance which bottom goes in which SN's folder."""
         if not self.stage.dual:
+            self._set_bottom_job(None)
             return
         top_size, bottom_size = self.view.frame_size, self.bottom_view.frame_size
-        calibration = self.bottom_calibration
-        if (calibration is None or not all(top_size) or not all(bottom_size)
-                or self.calibration_problem(top_size, bottom_size)):
+        h = None
+        if all(top_size) and all(bottom_size):
+            if self.calibration_problem(top_size, bottom_size) is None:
+                h = self.bottom_calibration.h
+                self._set_bottom_job(None)
+                self._say_bottom("")
+            else:
+                h = self._matched_mapping(bottom_size)
+        if h is None:
             self.bottom_view.set_scene(None)
             return
         boards = []
         for board in self._scene.boards:
             box = None
             if board.box is not None:
-                box = board_geometry.BoardBox.from_points(bottom_calibration.bottom_quad(calibration.h, board.box))
-            centre = tuple(bottom_calibration.to_bottom(calibration.h, [board.center])[0])
+                box = board_geometry.BoardBox.from_points(bottom_calibration.bottom_quad(h, board.box))
+            centre = tuple(bottom_calibration.to_bottom(h, [board.center])[0])
             boards.append(dataclasses.replace(board, box=box, center=centre))
         self.bottom_view.set_scene(dataclasses.replace(self._scene, boards=tuple(boards), panel=None))
+
+    # ---------- matching the bottom boards without a calibration ----------
+
+    def _match_job(self, scene):
+        """(what BottomMatcher needs to pair the bottom outlines with `scene`'s
+        boards, "") or (None, why it cannot be done)."""
+        if self.top_pictures.orientation.flip == self.bottom_pictures.orientation.flip:
+            return None, f"to match the boards without a calibration, {bottom_match.TURN_THE_VIEW}"
+        boxes = tuple(b.box.unpadded(self.profile.outline_buffer) for b in scene.boards if b.box is not None)
+        if not boxes:
+            return None, "no board outline in the top picture"
+        return (boxes, self.profile.background_tolerance), ""
+
+    def _set_bottom_job(self, job):
+        """What the matcher works on. The boards' places jitter by a pixel from
+        scan to scan; the last match stays shown until the next one comes."""
+        if job is None or self._bottom_job is None or len(job[0]) != len(self._bottom_job[0]):
+            self._bottom_matched = None
+        self._bottom_job = job
+        self.bottom_matcher.set_job(job)
+
+    def _matched_mapping(self, bottom_size):
+        """The newest match's top -> bottom mapping for the boards in view, or None; says how it is going."""
+        job, problem = self._match_job(self._scene)
+        self._set_bottom_job(job)
+        matched = self._bottom_matched
+        if self._scene.empty:
+            self._say_bottom("")
+        elif job is None:
+            self._say_bottom("NOT MATCHED", problem)
+        elif matched is None or matched.frame_size != tuple(bottom_size):
+            self._say_bottom("matching…")
+        elif matched.match is None:
+            self._say_bottom("NOT MATCHED", matched.problem)
+        else:
+            self._say_bottom(f"{len(matched.match.pairs)} of {matched.match.boards} matched", matched.match.summary())
+            return matched.match.h
+        return None
+
+    def _say_bottom(self, state, detail=""):
+        text = f"BOTTOM · {state}" if state else "BOTTOM"
+        if detail and state == "NOT MATCHED" and self.stage.bottom_big:
+            text += f": {detail}"         # the small view has no room for it
+        self.bottom_view.set_caption(text)
+        if self.bottom_view.toolTip() != detail:
+            self.bottom_view.setToolTip(detail)
+
+    def _on_bottom_matched(self, matched):
+        job = self._bottom_job
+        if job is None or len(matched.job[0]) != len(job[0]):
+            return                        # made for boards that are gone
+        self._bottom_matched = matched
+        self._show_bottom_boards()
+
+    # ---------- rotate / flip ----------
+
+    def _turn_view(self, change):
+        """A rotate / flip button: `change` (an Orientation method) for the camera shown big."""
+        if self._editing or self._dialog_open:
+            return
+        if self.stage.bottom_big:
+            self._turn_bottom(change(self.bottom_pictures.orientation))
+        else:
+            self._turn_top(change(self.top_pictures.orientation))
+        self.stage.big.fit()
+
+    def _turn_top(self, new):
+        """The boards in view, the scan areas and the learned board places move along."""
+        old, self.top_pictures.orientation = self.top_pictures.orientation, new
+        for profile in self.profiles.profiles:
+            if roi_mod.Roi.from_list(profile.scan_area) is not None:
+                profile.scan_area = turn_box(profile.scan_area, old, new)
+            if old.flip != new.flip:
+                profile.geometry = board_geometry.mirrored(profile.geometry)
+        self._geometry_samples = []
+        self.settings.update(new.to_settings())
+        LOG.info("Top camera's picture: %s", new.summary())
+        self._save_settings()
+        self._save_profiles()
+        self.engine.forget_order()
+        self._profile_changed()
+
+    def _turn_bottom(self, new):
+        self.bottom_pictures.orientation = new
+        self.settings["bottom_camera"] = {**self.bottom_settings, **new.to_settings()}
+        LOG.info("Bottom camera's picture: %s", new.summary())
+        self._save_settings()
+        self._bottom_matched = None
+        self._show_bottom_boards()
 
     def calibration_problem(self, top_size, bottom_size):
         """Why the calibration cannot be used for pictures of these sizes (None: it can)."""
@@ -1231,24 +1365,24 @@ class MainWindow(QMainWindow):
         return calibration.problem_for(top_size, bottom_size, getattr(self.camera, "serial", ""),
                                        getattr(self.bottom_camera, "serial", ""))
 
-    def _bottom_mapping(self, top_frame, bottom_frame, details):
-        """The calibration's top -> bottom mapping for this pair of pictures, so
-        each board's bottom is cut out too; None (and why, in `details`) when
-        there is no calibration that fits them."""
+    def _bottom_plan(self, scene, top_frame, bottom_frame, details):
+        """How each board's bottom is found in this pair of pictures: (the
+        calibration's top -> bottom mapping, None, "") or, when no calibration
+        fits them, (None, what to match, why that cannot be done). The save
+        task does the matching, on the very picture it saves."""
         problem = self.calibration_problem((top_frame.width, top_frame.height),
                                            (bottom_frame.width, bottom_frame.height))
         if problem:
-            details["Bottom crops"] = f"not made - {problem}"
-            if problem != self._calibration_warned:
-                self._calibration_warned = problem
-                LOG.warning("Bottom crops of each board are not made: %s", problem)
-            return None
-        self._calibration_warned = None
+            job, why = self._match_job(scene)
+            return None, job, f"{problem}; {why}" if why else ""
         details["Bottom crops"] = self.bottom_calibration.summary()
-        return self.bottom_calibration.h
+        return self.bottom_calibration.h, None, ""
 
     def _on_saved(self, saved, title):
         LOG.info("Saved %s attempt %d (%d boards) in %s", title, saved.attempt, len(saved.boards), saved.folder)
+        if saved.bottom_problem and saved.bottom_problem != self._calibration_warned:
+            LOG.warning("Bottom crops of each board are not made: %s", saved.bottom_problem)
+        self._calibration_warned = saved.bottom_problem
         self.session_count += 1
         self.session_boards += len(saved.boards)
         self.count_label.setText(str(self.session_boards))
@@ -1462,6 +1596,7 @@ class MainWindow(QMainWindow):
         self.zoom_fit_btn.setEnabled(zoom > 1.0 + 1e-6)
 
     def _on_swapped(self, bottom_big):
+        self._show_bottom_boards()                # its caption says more when it is big
         self._on_zoom(self.stage.big.zoom)
         LOG.info("Live view: the %s camera is big", "bottom" if bottom_big else "top")
         if self._edit_kind == "picture":          # Picture edit follows the camera made big
@@ -1959,9 +2094,10 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event):
         self.timer.stop()
         self.beep_timer.stop()
-        for thread in (self.feed, self.bottom_feed, self.worker):
+        threads = (self.feed, self.bottom_feed, self.bottom_matcher, self.worker)
+        for thread in threads:
             thread.requestInterruption()
-        for thread in (self.feed, self.bottom_feed, self.worker):
+        for thread in threads:
             thread.wait(3000)
         self.pool.waitForDone(15000)   # let any image still being written finish
         self.report_timer.stop()
