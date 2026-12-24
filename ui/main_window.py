@@ -760,14 +760,21 @@ class MainWindow(QMainWindow):
             tag = {"read": "", "manual": "typed", "none": "", "conflict": ""}[board.source]
             if board.issues:
                 tag = ", ".join(t for t in (tag, board_checks.issue_text(board.issues)) if t)
-            button = QPushButton(f"{board.number:>2}   {text}" + (f"   ({tag})" if tag else ""))
+            font = mono(10, 700)
+            tag = f"   ({tag})" if tag else ""
+            metrics = QFontMetrics(font)
+            room = SIDEBAR_WIDTH - 70 - metrics.horizontalAdvance(f"00   {tag}")
+            shown = metrics.elidedText(text, Qt.ElideLeft, max(room, 90))      # SNs of one lot differ near the end
+            button = QPushButton(f"{board.number:>2}   {shown}{tag}")
+            if board.sn:
+                button.setToolTip(board.sn)
             if board.rejected and not board.sn:
                 button.setToolTip(f"Read on this board, but not an SN for this product ({self.profile.sn_rule()}).\n"
                                   "Profiles -> Codes in view -> Use as SN sets the SN type and pattern from it.\n"
                                   "Click to type the SN instead.")
             button.setFocusPolicy(Qt.NoFocus)
             button.setCursor(Qt.PointingHandCursor)
-            button.setFont(mono(10, 700))
+            button.setFont(font)
             button.setStyleSheet(
                 f"QPushButton {{ text-align: left; padding: 6px 10px; border-radius: 7px; "
                 f"background: {C['panel_alt']}; color: {C[colour] if colour != 'ok' else C['text']}; "

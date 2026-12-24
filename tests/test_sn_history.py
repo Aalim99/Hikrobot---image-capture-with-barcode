@@ -28,23 +28,23 @@ def loaded(history, timeout=5.0):
 
 
 def test_the_last_capture_in_any_report_is_found(tmp_path):
-    write_report(tmp_path, "2026-11-30", ("08:00:00", "BATCH_1", "12340001"), ("08:00:00", "BATCH_1", ""))
-    write_report(tmp_path, "2026-12-02", ("09:00:00", "BATCH_2", "12340001"), ("10:00:00", "BATCH_3", "-5"))
+    write_report(tmp_path, "2026-11-30", ("08:00:00", "PANEL_1", "12340001"), ("08:00:00", "PANEL_1", ""))
+    write_report(tmp_path, "2026-12-02", ("09:00:00", "PANEL_2", "12340001"), ("10:00:00", "BATCH_3", "-5"))
     history = loaded(SnHistory(tmp_path))
-    assert history.find("12340001") == "2026-12-02 09:00:00, BATCH_2"
-    assert history.find("-5") == "2026-12-02 10:00:00, BATCH_3", "as it was read, without Excel's quote mark"
+    assert history.find("12340001") == "2026-12-02 09:00:00, PANEL_2"
+    assert history.find("-5") == "2026-12-02 10:00:00", "as it was read, without Excel's quote mark"
     assert history.find("") is None and history.find("12340002") is None
 
 
 def test_a_new_capture_is_known_at_once(tmp_path):
     history = loaded(SnHistory(tmp_path / "nothing yet"))
-    history.add(["12340001", None], "BATCH_1", datetime(2026, 12, 24, 15, 0, 1))
-    assert history.find("12340001") == "2026-12-24 15:00:01, BATCH_1"
+    history.add(["12340001", None], "PANEL_1", datetime(2026, 12, 24, 15, 0, 1))
+    assert history.find("12340001") == "2026-12-24 15:00:01, PANEL_1"
 
 
 def test_a_report_locked_by_another_program_is_read_later(tmp_path, monkeypatch):
     monkeypatch.setattr(sn_history, "RETRY_SECONDS", 0.05)
-    write_report(tmp_path, "2026-12-01", ("08:00:00", "BATCH_1", "12340001"))
+    write_report(tmp_path, "2026-12-01", ("08:00:00", "PANEL_1", "12340001"))
     real, locked = capture_report.read_rows, {"now": True}
 
     def read(path):

@@ -79,10 +79,14 @@ class SnHistory:
                 self._note(sn, f"{when:%Y-%m-%d %H:%M:%S}", title)
 
     def find(self, sn):
-        """When and in which capture `sn` was saved last ("2026-12-24 15:12:03, BATCH_1234"), or None: never."""
+        """When and in which capture `sn` was saved last ("2026-12-24 15:12:03, PANEL-7"), or None: never.
+        A batch is only named after its first SN, so its name says nothing more and is left out."""
         with self._lock:
             found = self._seen.get(sn)
-        return ", ".join(part for part in found if part) or "date not known" if found else None
+        if found is None:
+            return None
+        when, title = found
+        return ", ".join(part for part in (when, "" if title.startswith("BATCH_") else title) if part) or "date not known"
 
     def close(self):
         """Stop reading: the window closes, or another output folder is used."""

@@ -1,11 +1,13 @@
 """VideoView edit interaction, driven with real (synthetic) mouse events."""
 import numpy as np
 import pytest
-from PySide6.QtCore import QPoint, Qt
+from PySide6.QtCore import QEvent, QPoint, QRectF, Qt
+from PySide6.QtGui import QImage, QPainter
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from roi import Roi
+from ui.theme import mono
 from ui.video_view import VideoView
 
 
@@ -324,3 +326,48 @@ def test_boards_zoomed_out_of_view_leave_no_label_behind(view):
     view.zoom_by(3.0, (20, 20))                             # now looking at the top left only
     assert view._frame_point(QPoint(799, 100))[0] < 1400
     assert green_pixels() == 0
+
+
+# ---------- the full SN only under the mouse ----------
+
+LONG_SN = "1234-0005678-001-" + "A9" * 17
+
+
+def labels(widget, monkeypatch):
+    """The texts of the labels drawn by one paint."""
+    drawn, chip = [], VideoView._chip
+    monkeypatch.setattr(VideoView, "_chip", lambda self, painter, text, *a, **k:
+                        (drawn.append(text), chip(self, painter, text, *a, **k))[1])
+    widget.grab()
+    monkeypatch.setattr(VideoView, "_chip", chip)
+    return drawn
+
+
+def test_the_full_sn_shows_only_while_the_mouse_is_over_the_board(view, monkeypatch):
+    from board_geometry import BoardBox
+    from board_tracker import Scene, SceneBoard
+    boards = (SceneBoard(1, 1, LONG_SN, "read", center=(400, 400), box=BoardBox((400, 400), (200, 200), 0)),
+              SceneBoard(2, 2, "12340002", "read", center=(1000, 400), box=BoardBox((1000, 400), (200, 200), 0),
+                         issues=("captured_before",)),
+              SceneBoard(3, 3, None, "none", center=(400, 900)))
+    view.set_scan_area_hint(False)
+    view.set_scene(Scene(boards))
+    assert labels(view, monkeypatch) == ["DUPLICATE", "NOT READ"]
+    QTest.mouseMove(view, QPoint(200, 200))
+    assert labels(view, monkeypatch) == ["DUPLICATE", "NOT READ", LONG_SN]
+    QTest.mouseMove(view, QPoint(500, 200))
+    assert labels(view, monkeypatch) == ["NOT READ", "12340002 · DUPLICATE"]
+    QTest.mouseMove(view, QPoint(200, 450))                  # no outline: its ring
+    assert labels(view, monkeypatch) == ["DUPLICATE", "NOT READ - click"]
+    view.leaveEvent(QEvent(QEvent.Leave))
+    assert labels(view, monkeypatch) == ["DUPLICATE", "NOT READ"]
+
+
+def test_a_long_label_is_wrapped_inside_a_small_view(view):
+    image = QImage(220, 160, QImage.Format_RGB32)
+    painter = QPainter(image)
+    bounds = QRectF(0, 0, 220, 160)
+    body = view._chip(painter, LONG_SN, 110, 40, "ok", "#000000", center=True, bounds=bounds, font=mono(9, 700),
+                      wrap=True)
+    painter.end()
+    assert bounds.contains(body)

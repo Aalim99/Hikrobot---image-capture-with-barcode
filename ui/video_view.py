@@ -12,7 +12,10 @@ in roi.py in normalised image coordinates; this widget only maps the mouse
 between screen space and that.
 
 Outside edit mode the boards of the current scene are drawn with their
-number and SN (green read, amber typed, red not read). Clicking a board
+number (green read, amber typed, red not read) and, when something is wrong,
+a word saying what. The full SN shows only while the mouse is over the board:
+long SNs on every board cover the picture. The same goes for the text of
+the codes drawn by Show every barcode. Clicking a board
 emits frameClicked with the point in frame pixels, and clicking the "panel
 code not read" chip emits panelClicked, so the window can ask the operator
 to type what the camera could not read.
@@ -37,6 +40,7 @@ from viewport import STEP, Viewport
 
 HANDLE_PX = 11          # drawn size of a resize handle
 GRAB_PX = 12            # how close the mouse must be to grab an edge/corner
+RING_PX = 16            # radius of the ring drawn for a board without an outline
 MIN_DRAG_PX = 4         # a click that barely moves does not start a new box
 
 CURSORS = {
@@ -62,8 +66,19 @@ def board_colour(board) -> str:
     return BOARD_COLOURS.get(board.source, "err")
 
 
+def board_tag(board) -> str:
+    """What is wrong with the board, in a word or two, always shown ("" = nothing)."""
+    if board.issues:
+        return issue_text(board.issues)
+    if board.sn:
+        return ""
+    if board.source == "conflict":
+        return "TWO SNs"
+    return "NOT AN SN" if board.rejected else "NOT READ"
+
+
 def board_text(board) -> str:
-    """The board's label under its number: its SN, or what is wrong."""
+    """The board's full label while the mouse is over it: its SN, and what is wrong."""
     if board.sn:
         text = board.sn
     elif board.source == "conflict":
@@ -115,6 +130,7 @@ class VideoView(QWidget):
         self._press = None             # left press outside edit mode: becomes a click or a pan
         self._pan = None               # (last position, start position) while dragging the picture
         self._pan_moved = False
+        self._mouse = None             # where the mouse is over the view (None: elsewhere)
         self._scan_area_hint = True    # say so when no scan area is set (the bottom camera has none)
         self._caption = ""             # which camera this is, top left ("" = none: one camera)
         self._inset = False            # shown small over the other view: framed, click to swap
@@ -330,6 +346,30 @@ class VideoView(QWidget):
                 return board
         return None
 
+    def _hovered_board(self):
+        """The board under the mouse, whose SN is shown."""
+        if self._mouse is None or self._editing:
+            return None
+        board = self._board_under(self._frame_point(self._mouse))
+        if board is not None or self._scene is None:
+            return board
+        rect = self._image_rect()          # a board without an outline: its ring
+        for board in self._scene.boards:
+            if board.box is None:
+                away = self._to_screen(*board.center, rect) - self._mouse
+                if max(abs(away.x()), abs(away.y())) <= RING_PX + 4:
+                    return board
+        return None
+
+    def _mouse_at(self, pos):
+        if pos != self._mouse:
+            self._mouse = pos
+            self.update()
+
+    def leaveEvent(self, event):
+        self._mouse_at(None)
+        super().leaveEvent(event)
+
     def _over_target(self, pos):
         """A clickable board or the panel chip is under `pos`."""
         if self._panel_chip is not None and self._panel_chip.contains(pos):
@@ -374,6 +414,7 @@ class VideoView(QWidget):
 
     def mouseMoveEvent(self, event):
         pos = event.position()
+        self._mouse_at(pos)
         if self._pan is not None:
             last, start = self._pan
             if not self._pan_moved and max(abs(pos.x() - start.x()), abs(pos.y() - start.y())) < MIN_DRAG_PX:
@@ -602,6 +643,8 @@ class VideoView(QWidget):
         if fw <= 0 or fh <= 0:
             return
         visible = self._visible_rect(rect)
+        hovered = self._hovered_board()
+        label = None
         for board in self._scene.boards:
             colour = board_colour(board)
             if board.box is not None:
@@ -624,7 +667,7 @@ class VideoView(QWidget):
                     continue
                 painter.setBrush(Qt.NoBrush)
                 painter.setPen(QPen(qcolor(colour), 3))
-                painter.drawEllipse(centre, 16, 16)
+                painter.drawEllipse(centre, RING_PX, RING_PX)
                 badge = QPointF(centre.x(), centre.y() - 36)
             radius = 14
             # a board partly off screen (zoomed in) keeps its number in view
@@ -637,8 +680,15 @@ class VideoView(QWidget):
             painter.setFont(sans(11, 800))
             painter.drawText(QRectF(badge.x() - radius, badge.y() - radius, 2 * radius, 2 * radius),
                              Qt.AlignCenter, str(board.number))
-            self._chip(painter, board_text(board), badge.x(), badge.y() + radius + 4, colour, BOARD_INK[colour],
-                       center=True, bounds=visible, font=mono(9, 700))
+            if board is hovered:
+                label = (board_text(board), badge, colour)        # drawn last, over the other boards
+            elif board_tag(board):
+                self._chip(painter, board_tag(board), badge.x(), badge.y() + radius + 4, colour, BOARD_INK[colour],
+                           center=True, bounds=visible, font=mono(9, 700))
+        if label is not None:
+            text, badge, colour = label
+            self._chip(painter, text, badge.x(), badge.y() + 18, colour, BOARD_INK[colour],
+                       center=True, bounds=visible, font=mono(9, 700), wrap=True)
 
         if self._scene.panel:
             self._chip(painter, f"PANEL  {self._scene.panel}", visible.left() + 10, visible.top() + 10,
@@ -655,13 +705,19 @@ class VideoView(QWidget):
         if fw <= 0 or fh <= 0:
             return
         visible = self._visible_rect(rect)
+        board = self._hovered_board()
+        hovered = None
         for det in (self._detections if self._show_codes or self._editing else ()):
             screen = self._frame_to_screen(det.rect, rect)
             painter.setBrush(Qt.NoBrush)
             painter.setPen(QPen(qcolor("ok"), 3))
             painter.drawRect(screen)
-            self._chip(painter, det.text, screen.left(), screen.top() - 6, "ok", "#04210f",
-                       above=True, bounds=visible, font=mono(11, 700))
+            if self._mouse is not None and screen.contains(self._mouse) and (board is None or board.sn != det.text):
+                hovered = (det.text, screen)
+        if hovered is not None:
+            text, screen = hovered
+            self._chip(painter, text, screen.left(), screen.top() - 6, "ok", "#04210f",
+                       above=True, bounds=visible, font=mono(11, 700), wrap=True)
 
         if self._unreadable is not None and not self._detections:
             screen = self._frame_to_screen(self._unreadable, rect)
@@ -685,16 +741,21 @@ class VideoView(QWidget):
                        above=True, bounds=visible, border=True)
 
     def _chip(self, painter, text, x, y, fill, ink, above=False, center=False,
-              bounds=None, font=None, border=False, right=False):
+              bounds=None, font=None, border=False, right=False, wrap=False):
         """A small rounded label anchored at (x, y); kept inside `bounds`.
 
         `fill` is a palette key, `ink` the text colour as a hex string.
-        center / right: x is the chip's middle / right edge instead of its left."""
+        center / right: x is the chip's middle / right edge instead of its left. wrap: a text wider than `bounds` goes on
+        in more lines (a long SN in the small view)."""
         font = font or sans(9, 700)
         painter.setFont(font)
         metrics = QFontMetricsF(font)
-        w = metrics.horizontalAdvance(text) + 18
-        h = metrics.height() + 8
+        lines = [text]
+        if wrap and bounds is not None:
+            fit = max(8, int((bounds.width() - 28) / metrics.horizontalAdvance("0")))      # monospaced
+            lines = [text[i:i + fit] for i in range(0, len(text), fit)]
+        w = max(metrics.horizontalAdvance(line) for line in lines) + 18
+        h = metrics.height() * len(lines) + 8
         left = x - w / 2 if center else (x - w if right else x)
         top = y - h if above else y
         if bounds is not None:
@@ -705,5 +766,5 @@ class VideoView(QWidget):
         painter.setBrush(qcolor(fill))
         painter.drawRoundedRect(body, 6, 6)
         painter.setPen(QColor(ink))
-        painter.drawText(body, Qt.AlignCenter, text)
+        painter.drawText(body, Qt.AlignCenter, "\n".join(lines))
         return body

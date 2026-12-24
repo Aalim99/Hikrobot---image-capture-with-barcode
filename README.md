@@ -55,6 +55,7 @@ serial number. A whole panel or a batch of cut boards is handled at once:
 > tak perlu disambung). **Duplicate SN**: SN yang dah pernah di-capture (ikut laporan dalam folder
 > output) jadi merah "DUPLICATE", capture ditahan; tukar di **Settings → Alerts → SN already
 > captured before**.
+> Atas gambar, board tunjuk nombor sahaja; **hover** (letak mouse atas board) untuk tengok SN penuh.
 > Nak tekan butang sendiri? **Settings → Auto-capture → Auto detect** OFF: butang jadi
 > **CAPTURE (F2)**; selagi tak tekan, tiada apa dibaca (tiada outline). Tekan sekali = baca
 > board dalam view dan capture sekali (board tanpa SN ditahan dengan alert merah macam
@@ -316,6 +317,7 @@ python main.py          (or double-click run.bat, or ProjectSandwich.exe)
 | **Picture edit** (F4), bottom right | Sharpen, noise reduction, local contrast… for the saved pictures (see *Picture edit* below). Reads **Picture edit: ON** while any setting is on. **TOP / BOTTOM** for a product with the bottom camera |
 | The small view in the corner | Only for a product that captures the bottom too: the other camera. **Click** it to make it big (the big one keeps zoom); outlines, clicking boards and Barcode edit are on the top camera |
 | **Barcode edit** (F3) | The product's scan area and barcode image settings (see *Barcode edit* below). Drag on empty space to draw the scan area, drag inside to move, drag a handle to resize; Enter or **Done** = keep, Esc or **Cancel** = keep the old ones, **Clear box** = scan the whole picture |
+| Hover a board | Shows its full SN. Otherwise a board shows only its number, and what is wrong with it if anything, so that long SNs do not cover the picture. The saved `_labeled` picture has every SN on it |
 | Click a board | Type or scan its SN (a handheld scanner works like a keyboard). Typed SNs are shown amber and marked `manual` in the files |
 | **Zoom**: mouse wheel, **− / + / Fit** above the picture, or `+` `-` `0` keys | Zooms about the mouse. Drag to move the zoomed picture (right-drag also works while editing the scan area); double-click or `0` = whole frame. Zoomed in, the picture comes straight from the full-resolution frame, so you see the real sensor pixels: good for checking focus and labels. Clicking boards and editing the scan area work while zoomed |
 | **Enter panel code** / red panel chip | Type or scan the panel code when it cannot be read |
@@ -502,7 +504,7 @@ The report's *Trigger* says `snapshot` or `imported picture`, and `log.txt` name
 ### Duplicate SNs
 
 An SN that was captured before is marked red, **DUPLICATE**, and the capture is held; the
-banner says when and in which capture it was saved. **Capture anyway** saves it as a new
+banner says when it was saved (and under which panel code). **Capture anyway** saves it as a new
 attempt. *Single board, typed* asks first. **Settings → Alerts → SN already captured
 before** changes this to *Hold silently* or *Ignore*.
 
@@ -863,7 +865,7 @@ any unexpected error with its details. One file per day, the last 30 days are ke
 | Identical reads required | How many times an SN must be read on a board before it counts |
 | **Alerts** tab | The red banner, its beep, *Alert after*, and Hold + alert / Hold silently / Ignore for each problem (see *Alerts*) |
 | **Bottom camera** tab | The camera under the glass: device (chosen by hand, never the top one), exposure, gain, white balance, gamma, frame rate (default 3 fps), and **Calibrate…** (see *Two cameras*) |
-| Show every barcode | Draws every code, not just the SNs, and reads every barcode type on every scan (slower): a setup aid for writing profile rules |
+| Show every barcode | Marks every code, not just the SNs (hover one to see its text), and reads every barcode type on every scan (slower): a setup aid for writing profile rules |
 | **Open log folder** | Opens `logs\` (see *Log*) |
 
 Settings are stored in `settings.json` next to the app (created on first run, not
@@ -978,7 +980,7 @@ raise *Background difference* (around 50 for dark corners), or better, one evenl
 product's boards cut once with panel mode OFF; see "Board size learned" in Profiles….
 
 **The wrong code is taken as the SN**: tighten the profile's SN pattern, and check the
-code type (1D/2D). Use *Show every barcode* to see what each code contains.
+code type (1D/2D). Use *Show every barcode* and hover a code to see what it contains.
 
 **Every board shows NOT AN SN (or NOT READ) though the codes are clearly there**: the
 profile's SN rule does not take them. Most often the pattern leaves out a character the
