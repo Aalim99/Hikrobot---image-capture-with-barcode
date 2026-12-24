@@ -114,6 +114,14 @@ def modes_from(settings: dict) -> dict:
     return modes
 
 
+def duplicate_scope(settings: dict) -> str:
+    """Where duplicate SNs are looked for (Settings -> Alerts): "off", "picture"
+    (boards in the same picture) or "all" (also every earlier capture)."""
+    if settings.get("duplicate_check") is False:
+        return "off"
+    return "picture" if settings.get("duplicate_scope") == "picture" else "all"
+
+
 def apply(scene, modes: dict):
     """The scene with every problem set to Ignore moved out of the way: it no
     longer holds the capture, marks its board or raises the alert. It is kept

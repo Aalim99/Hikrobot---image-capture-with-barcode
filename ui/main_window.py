@@ -1035,7 +1035,7 @@ class MainWindow(QMainWindow):
         just = self.engine.last_captured_key
         if just is not None and {b.sn for b in scene.boards if b.sn} <= set(just[1]):
             return None
-        return self.sn_history.find
+        return self._find_captured
 
     def _refresh_scene(self, now, raw_detected=True, unreadable=False):
         self.engine.observe(now, self._checked_scene(), raw_detected, unreadable)
@@ -1161,10 +1161,18 @@ class MainWindow(QMainWindow):
     @property
     def alert_modes(self) -> dict:
         """What to do about each kind of problem (Settings -> Alerts)."""
-        return alerts.modes_from(self.settings)
+        modes = alerts.modes_from(self.settings)
+        if alerts.duplicate_scope(self.settings) == "off":
+            modes["sn_duplicate"] = alerts.IGNORE
+        return modes
+
+    @property
+    def _find_captured(self):
+        """SN -> when it was captured before, or None: earlier captures are not checked."""
+        return self.sn_history.find if alerts.duplicate_scope(self.settings) == "all" else None
 
     def _blocked_reason(self):
-        if not self.sn_history.ready and self.alert_modes["captured_before"] != alerts.IGNORE:
+        if self._find_captured and not self.sn_history.ready and self.alert_modes["captured_before"] != alerts.IGNORE:
             return "still reading which SNs were captured before"
         if self._still is not None:
             return None
@@ -1611,7 +1619,7 @@ class MainWindow(QMainWindow):
                 LOG.info("Single board typed: %s is not in the SN list; not captured", sn)
                 return
             LOG.info("Single board typed: %s is not in the SN list; captured anyway", sn)
-        before = self.sn_history.find(sn)
+        before = self._find_captured(sn) if self._find_captured else None
         if before and self.alert_modes["captured_before"] != alerts.IGNORE:
             answer = self._modal(lambda: QMessageBox.question(
                 self, "SN already captured", f"{sn} was already captured ({before}).\n\n"
@@ -1621,7 +1629,7 @@ class MainWindow(QMainWindow):
                 return
         LOG.info("Single board typed: %s", sn)
         scene = board_checks.apply(Scene((SceneBoard(1, -1, sn, "manual"),), None, "off", (), True, ("", (sn,))),
-                                   self.sn_list, captured=self.sn_history.find)
+                                   self.sn_list, captured=self._find_captured)
         scene = alerts.apply(board_checks.bottom_check(scene, self._bottom_problem()), self.alert_modes)
         self.engine.begin_capture(scene.key, time.monotonic())
         self._request_capture(scene, "manual entry", panel_mode=False)

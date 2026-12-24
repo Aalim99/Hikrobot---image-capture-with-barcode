@@ -2175,3 +2175,29 @@ def test_a_typed_sn_captured_before_asks_first(cut_rig):
         assert wait_until(lambda: win.session_count == count and not win.engine.saving)
         assert [k for k, _ in cut_rig.boxes].count("question") == (0 if answer is None else
                                                                   1 if answer == QMessageBox.No else 2)
+
+
+def test_earlier_captures_do_not_matter_when_only_the_picture_is_checked(cut_rig):
+    win = cut_rig.win
+    win._apply_settings({"duplicate_scope": "picture"})
+    image, _ = cut_scene(SIX, size=SIZE, angles=[0] * 6)
+    cut_rig.show(image)
+    cut_rig.arm()
+    assert wait_until(lambda: win.session_count == 1)
+    take_away(cut_rig)
+    cut_rig.show(image)
+    assert wait_until(lambda: win.session_count == 2)
+    assert {r["Problems"] for r in report_rows(cut_rig)} == {""}
+    take_away(cut_rig)
+    twice, _ = cut_scene(SIX[:5] + SIX[:1], size=SIZE, angles=[0] * 6)
+    cut_rig.show(twice)
+    assert wait_until(lambda: cut_rig.status() == "attention")
+    assert {p.kind for p in win._scene.problems} == {"sn_duplicate"}
+
+    win._apply_settings({"duplicate_check": False})
+    assert wait_until(lambda: win.session_count == 3), "off: not even two boards in one picture"
+    win._apply_settings({"duplicate_check": True, "duplicate_scope": "all"})
+    take_away(cut_rig)
+    cut_rig.show(image)
+    assert wait_until(lambda: cut_rig.status() == "attention")
+    assert {p.kind for p in win._scene.problems} == {"captured_before"}, "captures made meanwhile are known"

@@ -53,8 +53,8 @@ serial number. A whole panel or a batch of cut boards is handled at once:
 > bermasalah: klik untuk taip SN, atau **Capture anyway**; **CAPTURE (F2)** = baca semula gambar yang
 > sama; **Live (F6)** atau Esc = batal. **Import image…** = sama, tapi gambar dari fail (kamera
 > tak perlu disambung). **Duplicate SN**: SN yang dah pernah di-capture (ikut laporan dalam folder
-> output) jadi merah "DUPLICATE", capture ditahan; tukar di **Settings → Alerts → SN already
-> captured before**.
+> output) jadi merah "DUPLICATE", capture ditahan; **Settings → Alerts →
+> Duplicate SNs**: on/off, dan semak dalam gambar ini sahaja atau semua capture yang lepas.
 > Atas gambar, board tunjuk nombor sahaja; **hover** (letak mouse atas board) untuk tengok SN penuh.
 > Nak tekan butang sendiri? **Settings → Auto-capture → Auto detect** OFF: butang jadi
 > **CAPTURE (F2)**; selagi tak tekan, tiada apa dibaca (tiada outline). Tekan sekali = baca
@@ -505,8 +505,18 @@ The report's *Trigger* says `snapshot` or `imported picture`, and `log.txt` name
 
 An SN that was captured before is marked red, **DUPLICATE**, and the capture is held; the
 banner says when it was saved (and under which panel code). **Capture anyway** saves it as a new
-attempt. *Single board, typed* asks first. **Settings → Alerts → SN already captured
-before** changes this to *Hold silently* or *Ignore*.
+attempt. *Single board, typed* asks first.
+
+**Settings → Alerts → Duplicate SNs**:
+
+| Setting | What is checked |
+|---|---|
+| **Check for duplicate SNs** off | Nothing: two boards with one SN in the same picture are not held either (the report still marks those `(ignored)`) |
+| On, **This picture only** | The same SN on two boards in the live view, snapshot or imported picture. Earlier captures do not matter |
+| On, **This picture + all earlier captures** (default) | Also every SN captured before |
+
+*What to do about each problem* in the same tab sets *Hold silently* or *Ignore* for each of
+the two kinds. For earlier captures:
 
 - Every capture report in the output folder counts (`_reports/captures_*.csv`), for all
   products and all days. Deleting a board's pictures does not make its SN new again. Another

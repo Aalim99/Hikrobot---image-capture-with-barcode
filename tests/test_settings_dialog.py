@@ -92,6 +92,8 @@ def test_values_reflect_the_edited_fields(fake, make_dialog):
     dialog.alerts_enabled.setChecked(False)
     dialog.alert_delay.setValue(4.5)
     dialog.show_all.setChecked(True)
+    dialog.duplicate_scope.setCurrentIndex(dialog.duplicate_scope.findData("picture"))
+    dialog.duplicate_check.setChecked(False)
     blurred = dialog.alert_modes["blurred"]
     blurred.setCurrentIndex(blurred.findData(alerts.IGNORE))
 
@@ -102,6 +104,7 @@ def test_values_reflect_the_edited_fields(fake, make_dialog):
         "acquisition_fps": 12.0, "auto_detect": False, "capture_delay_seconds": 2.5,
         "barcode_lost_reset_seconds": 3.0, "barcode_stable_reads": 4,
         "alerts_enabled": False, "alert_sound": True, "alert_delay_seconds": 4.5, "show_all_barcodes": True,
+        "duplicate_check": False, "duplicate_scope": "picture",
         "alert_modes": {**{kind.key: alerts.ALERT for kind in alerts.KINDS}, "blurred": alerts.IGNORE},
         "bottom_camera": config.BOTTOM_CAMERA_DEFAULTS,                  # untouched
     }
@@ -347,3 +350,17 @@ def test_calibrate_needs_the_bottom_camera_open_and_is_not_for_the_demo(fake, ma
     assert dialog.calibration_status.text().startswith("Not calibrated: each board's bottom is found by itself once")
     demo = make_dialog(None, settings(), demo=True, on_calibrate=lambda parent: None)
     assert not demo.calibrate_btn.isEnabled()
+
+
+def test_where_duplicates_are_looked_for(fake, make_dialog):
+    dialog = make_dialog(None, settings())
+    twice, before = dialog.alert_modes["sn_duplicate"], dialog.alert_modes["captured_before"]
+    assert dialog.values()["duplicate_check"] is True and dialog.values()["duplicate_scope"] == "all"
+    assert twice.isEnabled() and before.isEnabled()
+    dialog.duplicate_scope.setCurrentIndex(dialog.duplicate_scope.findData("picture"))
+    assert twice.isEnabled() and not before.isEnabled()
+    dialog.duplicate_check.setChecked(False)
+    assert not twice.isEnabled() and not before.isEnabled() and not dialog.duplicate_scope.isEnabled()
+
+    dialog = make_dialog(None, settings(duplicate_check=False, duplicate_scope="picture"))
+    assert not dialog.duplicate_check.isChecked() and dialog.duplicate_scope.currentData() == "picture"

@@ -306,6 +306,20 @@ class SettingsDialog(QDialog):
         for mode in alerts.MODES:
             banner_box.addWidget(_note(f"{alerts.MODE_LABELS[mode]}: {alerts.MODE_TIPS[mode]}"))
 
+        # ---- duplicate SNs ----
+        duplicates, form, duplicates_box = _section("Duplicate SNs")
+        self.duplicate_check = QCheckBox("Check for duplicate SNs")
+        self.duplicate_check.setChecked(settings.get("duplicate_check") is not False)
+        form.addRow("Check", self.duplicate_check)
+        self.duplicate_scope = QComboBox()
+        self.duplicate_scope.addItem("This picture only", "picture")
+        self.duplicate_scope.addItem("This picture + all earlier captures", "all")
+        self.duplicate_scope.setCurrentIndex(
+            self.duplicate_scope.findData("picture" if settings.get("duplicate_scope") == "picture" else "all"))
+        form.addRow("Look in", self.duplicate_scope)
+        duplicates_box.addWidget(_note("Earlier captures: every capture report in the output folder, for all "
+                                       "products and days."))
+
         # ---- one row per kind of problem ----
         problems, _, problems_box = _section("What to do about each problem")
         grid = QGridLayout()
@@ -337,6 +351,9 @@ class SettingsDialog(QDialog):
             row += 1
         grid.setColumnStretch(0, 1)
         problems_box.addLayout(grid)
+        self.duplicate_check.toggled.connect(self._duplicates_changed)
+        self.duplicate_scope.currentIndexChanged.connect(self._duplicates_changed)
+        self._duplicates_changed()
         reset = QPushButton("All back to Hold + alert")
         reset.setProperty("variant", "ghost")
         reset.clicked.connect(self._reset_alert_modes)
@@ -347,7 +364,9 @@ class SettingsDialog(QDialog):
         problems_box.addLayout(buttons)
 
         left = QVBoxLayout()
+        left.setSpacing(14)
         left.addWidget(banner)
+        left.addWidget(duplicates)
         left.addStretch()
         right = QVBoxLayout()
         right.addWidget(problems)
@@ -355,6 +374,13 @@ class SettingsDialog(QDialog):
         columns.addLayout(left, 1)
         columns.addLayout(right, 1)
         return page
+
+    def _duplicates_changed(self, *_):
+        """What to do about a duplicate only matters where duplicates are looked for."""
+        on = self.duplicate_check.isChecked()
+        self.duplicate_scope.setEnabled(on)
+        self.alert_modes["sn_duplicate"].setEnabled(on)
+        self.alert_modes["captured_before"].setEnabled(on and self.duplicate_scope.currentData() == "all")
 
     def _reset_alert_modes(self):
         for combo in self.alert_modes.values():
@@ -413,6 +439,8 @@ class SettingsDialog(QDialog):
             "barcode_lost_reset_seconds": float(self.lost_reset.value()),
             "barcode_stable_reads": int(self.stable_reads.value()),
             "alerts_enabled": self.alerts_enabled.isChecked(),
+            "duplicate_check": self.duplicate_check.isChecked(),
+            "duplicate_scope": self.duplicate_scope.currentData(),
             "alert_modes": {key: combo.currentData() for key, combo in self.alert_modes.items()},
             "alert_sound": self.alert_sound.isChecked(),
             "alert_delay_seconds": float(self.alert_delay.value()),
