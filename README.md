@@ -666,6 +666,8 @@ others.
   Equal boards in a regular pattern look the same upside down, and the app cannot tell.
 - When it is not sure (**NOT MATCHED**, with the reason when the bottom view is big), **no**
   board's bottom is saved, rather than one in the wrong folder; the whole bottom picture still is.
+- Round boards work too: without a clear long side they are matched by where they lie and how big
+  they are.
 - It needs boards lying **separately** on a plain background in both pictures. For boards joined in
   a panel, or a busy background under the glass, calibrate: a calibration always comes first.
 

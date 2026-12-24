@@ -1518,6 +1518,7 @@ def test_the_bottom_camera_shows_small_in_the_corner_and_a_click_swaps(both_rig)
     win, stage = both_rig.win, both_rig.win.stage
     assert both_rig.under.opened == 1 and stage.dual and not win.bottom_view.isHidden()
     assert win.view._caption == "TOP" and win.bottom_view._caption == "BOTTOM"
+    assert win.view._scan_area_hint and not win.bottom_view._scan_area_hint     # only the top has a scan area
     assert win.bottom_view.frame_size == (2048, 1536)                     # its own resolution
     inset = win.bottom_view.geometry()
     assert abs(inset.width() - stage.width() * 0.28) <= 2 and inset.right() < stage.width() <= inset.right() + 14

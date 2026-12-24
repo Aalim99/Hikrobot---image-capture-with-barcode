@@ -492,6 +492,7 @@ class MainWindow(QMainWindow):
         # the bottom camera's view: a small inset in the corner while the product captures the bottom
         self.bottom_view = VideoView()
         self.bottom_view.set_caption("BOTTOM")
+        self.bottom_view.set_scan_area_hint(False)
         self.bottom_view.zoomChanged.connect(lambda zoom: self._on_zoom(zoom, self.bottom_view))
         self.stage = LiveStage(self.view, self.bottom_view)
         self.stage.swapped.connect(self._on_swapped)

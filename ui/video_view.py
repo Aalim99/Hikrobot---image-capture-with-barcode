@@ -115,6 +115,7 @@ class VideoView(QWidget):
         self._press = None             # left press outside edit mode: becomes a click or a pan
         self._pan = None               # (last position, start position) while dragging the picture
         self._pan_moved = False
+        self._scan_area_hint = True    # say so when no scan area is set (the bottom camera has none)
         self._caption = ""             # which camera this is, top left ("" = none: one camera)
         self._inset = False            # shown small over the other view: framed, click to swap
 
@@ -178,6 +179,10 @@ class VideoView(QWidget):
         if text != self._caption:
             self._caption = text
             self.update()
+
+    def set_scan_area_hint(self, on: bool):
+        self._scan_area_hint = on
+        self.update()
 
     def set_inset(self, inset: bool):
         """Shown small over the other camera's view (ui.live_stage): framed."""
@@ -674,7 +679,7 @@ class VideoView(QWidget):
                        "scan area      Enter = done    Esc = cancel",
                        visible.center().x(), visible.top() + 14, "panel_hi", C["text"], center=True, bounds=visible,
                        border=True)
-        elif self._roi is None and (self._scene is None or self._scene.empty) and not self._view.zoomed:
+        elif self._scan_area_hint and self._roi is None and (self._scene is None or self._scene.empty) and not self._view.zoomed:
             self._chip(painter, "No scan area set  -  press  ✎ Barcode edit  and drag a box around the boards",
                        visible.center().x(), visible.bottom() - 14, "panel_hi", C["text"], center=True,
                        above=True, bounds=visible, border=True)

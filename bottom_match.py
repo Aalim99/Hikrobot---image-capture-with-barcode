@@ -22,6 +22,10 @@ From the pairs found comes the same mapping a calibration gives (top pixel ->
 bottom pixel), fitted on the boards' corners, so each board's bottom outline is
 its top outline, and a board not found in the bottom picture (one dark on dark)
 still gets its place from the others.
+
+A board that is about as wide as it is long (a round one) has no clear direction:
+the rectangle drawn round it jumps to another angle from picture to picture, and
+its corners say nothing. Only its middle and size are used then.
 """
 import math
 from dataclasses import dataclass
@@ -35,7 +39,8 @@ MAX_TURN = 45.0            # degrees between the two views once they look the sa
 NEAR = 0.35                # a board's middle may be this far off, x its shorter side
 AREA_RANGE = 1.7           # the same board's area may differ this much (x or /) after scaling
 SCALE_RANGE = 1.35         # the boards' distances and their sizes must give the same scale, within this
-LONG = 1.15                # longer than wide by this: its direction counts too
+LONG = 1.35                # longer than wide by this: its direction counts too
+SAME_CORNERS = 0.12        # corners this close (x the shorter side) are the same corners
 MAX_TILT = 15.0            # degrees between the directions of the same board
 PAIRS_TRIED = 40           # pairs of top boards tried, those furthest apart first
 MAX_CORNER_ERROR = 0.15    # mean corner error allowed, x the boards' shorter side
@@ -122,8 +127,13 @@ def _fit(top_boxes, bottom_boxes, pairs, a, c):
         found = other[:, 0] + 1j * other[:, 1]
         # the same corner first: a box may be described from any of its corners
         shift = min(range(4), key=lambda s: float(np.abs(np.roll(found, s) - moved).sum()))
+        found = np.roll(found, shift)
+        # the rectangles lie differently round the board: only its middle is known
+        middle = moved + (found.mean() - moved.mean())
+        if np.abs(found - middle).mean() > SAME_CORNERS * abs(a) * min(top_boxes[i].size):
+            found = middle
         src.append(corners)
-        dst.append(np.roll(other, shift, axis=0))
+        dst.append(np.column_stack([found.real, found.imag]))
     src, dst = np.concatenate(src), np.concatenate(dst)
     h = None
     if len(pairs) >= HOMOGRAPHY_FROM:
