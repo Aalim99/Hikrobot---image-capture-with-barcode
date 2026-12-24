@@ -245,6 +245,13 @@ def report_files(output_dir) -> list:
     return sorted(folder.glob(f"{FILE_PREFIX}*.csv"), key=lambda p: p.name, reverse=True)
 
 
+def read_rows(path) -> list:
+    """A report file's rows as {column: text}. Raises OSError, csv.Error or UnicodeDecodeError."""
+    with open(path, encoding="utf-8-sig", newline="") as handle:
+        return [{key: _uncell(value or "") for key, value in row.items() if key is not None}
+                for row in csv.DictReader(handle)]
+
+
 def search(output_dir, text: str, limit: int = SEARCH_LIMIT) -> SearchResult:
     """Rows whose SN, panel code or capture name contains `text` (any case),
     newest first. An empty `text` lists the newest rows."""
@@ -253,14 +260,12 @@ def search(output_dir, text: str, limit: int = SEARCH_LIMIT) -> SearchResult:
     result = SearchResult([])
     for path in report_files(output_dir):
         try:
-            with open(path, encoding="utf-8-sig", newline="") as handle:
-                rows = list(csv.DictReader(handle))
+            rows = read_rows(path)
         except (OSError, csv.Error, UnicodeDecodeError) as exc:
             LOG.warning("Report %s could not be read: %s", path, exc)
             result.unreadable.append(path)
             continue
         for row in _newest_capture_first(rows):
-            row = {key: _uncell(value or "") for key, value in row.items() if key is not None}
             haystack = " ".join((row.get("SN", ""), row.get("Panel", ""), row.get("Capture", ""))).casefold()
             if needle and needle not in haystack:
                 continue

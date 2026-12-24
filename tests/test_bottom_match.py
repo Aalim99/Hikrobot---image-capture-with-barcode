@@ -125,3 +125,39 @@ def test_with_the_outlines_really_found_in_both_pictures():
     assert len(found.pairs) == 6
     for box in top_boxes:
         assert np.linalg.norm(bc.to_bottom(found.h, box.corners) - bc.bottom_quad(mapping(), box), axis=1).max() < 10
+
+
+def round_board(centre, turn):
+    """The outline of a board about as wide as it is long, with uneven sides."""
+    angles = np.linspace(0, 2 * np.pi, 72, endpoint=False)
+    r = 130 + 10 * np.cos(2 * angles) + 7 * np.cos(3 * angles + 0.5)
+    points = np.stack([r * np.cos(angles), r * np.sin(angles)], axis=1)
+    c, s = math.cos(turn), math.sin(turn)
+    return points @ np.array([[c, s], [-s, c]]) + centre
+
+
+def test_round_boards_match_however_the_rectangle_round_them_lies():
+    """The rectangle round a round board jumps between angles from one frame to
+    the next, in each picture on its own: the match must not come and go with it."""
+    outlines = [round_board((760, 830), 0.3), round_board((1210, 860), -0.1), round_board((1080, 1200), 1.6)]
+    h = mapping()
+    angles = np.radians(range(0, 90, 15))
+
+    def boxes(shapes, axis):
+        found = []
+        for points in shapes:                  # the rectangle at this angle, as good as any other
+            u, v = np.array([math.cos(axis), math.sin(axis)]), np.array([-math.sin(axis), math.cos(axis)])
+            a, b = points @ u, points @ v
+            middle = u * (a.min() + a.max()) / 2 + v * (b.min() + b.max()) / 2
+            found.append(BoardBox(tuple(middle), (float(np.ptp(a)), float(np.ptp(b))), axis))
+        return found
+
+    under = [bc.to_bottom(h, points) for points in outlines]
+    for top_axis in angles:
+        for bottom_axis in angles:
+            found = match(boxes(outlines, top_axis), boxes(under, bottom_axis))
+            assert found.pairs == ((0, 0), (1, 1), (2, 2))
+            buffer = 0.10 * 260 * bc.local_scale(h, (1000, 1000))         # what a saved crop has to spare all round
+            for points in outlines:
+                off = np.linalg.norm(bc.to_bottom(found.h, points) - bc.to_bottom(h, points), axis=1)
+                assert off.max() < buffer

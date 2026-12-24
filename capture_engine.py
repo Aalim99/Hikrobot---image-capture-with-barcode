@@ -30,7 +30,7 @@ A scene that stays incomplete for `alert_delay` seconds turns into an
 With auto detect off (set_auto(False)) nothing happens by itself: the
 status is "ready" until the operator presses CAPTURE (arm_shot). That shot
 reads the boards and captures them as soon as they are complete, at once
-(no countdown, and the same boards again become a new attempt). A shot
+(no countdown; the same boards are read and checked again). A shot
 whose boards have problems holds with the alert, as above, until the
 operator fixes them or presses Capture anyway; one that finds nothing at
 all gives up after SHOT_GIVE_UP_SECONDS. Either way one shot is one capture.
@@ -162,10 +162,18 @@ class CaptureEngine:
         order. The scene captured last stays captured whatever their order."""
         self._any_order = True
 
+    @property
+    def saving(self) -> bool:
+        """A capture was requested and is not written yet."""
+        return self._saving
+
     def _captured(self, key) -> bool:
-        """`key` is the scene captured last (see _filled_in)."""
+        """`key` is the scene captured last (see _filled_in), or what is left of
+        it while its boards are taken away one by one."""
         old = self.last_captured_key
         if _filled_in(key, old):
+            return True
+        if key is not None and old is not None and key[1] and old[0] == key[0] and set(key[1]) <= set(old[1]):
             return True
         if not self._any_order or key is None or old is None:
             return False

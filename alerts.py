@@ -46,6 +46,9 @@ KINDS = (
     Kind("sn_duplicate", "Same SN on more than one board", "Reading",
          "One SN was read on two boards in view.\nIgnore: both boards are saved under that SN "
          "(as separate attempts, nothing is overwritten)."),
+    Kind("captured_before", "SN already captured before", "Reading",
+         "The SN is in this output folder's capture reports: the board was captured before.\n"
+         "Ignore: it is captured again as a new attempt (nothing is overwritten)."),
     Kind("panel_not_read", "Panel code not read", "Reading",
          "Panel mode only: the panel's own code was not read.\nIgnore: the capture is saved as "
          "NO_PANEL_<first SN>."),

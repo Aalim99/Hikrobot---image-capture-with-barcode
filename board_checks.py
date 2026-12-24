@@ -2,6 +2,8 @@
 scene the operator sees (like the outline buffer):
 
   * not_in_list   the SN (read or typed) is not in the product's SN list
+  * captured_before
+                  the SN was captured before (sn_history.py)
   * blurred, too_dark, too_bright, overexposed
                   the board's picture is not good enough (see quality.py)
   * bottom_not_ready
@@ -21,6 +23,7 @@ from alerts import Problem
 
 ISSUE_LABELS = {
     "not_in_list": "NOT IN LIST",
+    "captured_before": "DUPLICATE",
     "blurred": "BLURRED",
     "too_dark": "TOO DARK",
     "too_bright": "TOO BRIGHT",
@@ -40,11 +43,12 @@ def quality_text(board) -> str:
     return ", ".join(found) or ("ok" if board.quality is not None else "")
 
 
-def apply(scene, sn_list=None, quality_ref=None, quality_on=False):
+def apply(scene, sn_list=None, quality_ref=None, quality_on=False, captured=None):
     """The scene with each board's SN checked against `sn_list` (None = no
-    check) and, with `quality_on`, its picture against the product's
+    check) and the SNs `captured` before (a function: SN -> when, or None if
+    never) and, with `quality_on`, its picture against the product's
     quality reference."""
-    if scene is None or not scene.boards or (sn_list is None and not quality_on):
+    if scene is None or not scene.boards or (sn_list is None and captured is None and not quality_on):
         return scene
     boards, added = [], []
     for board in scene.boards:
@@ -55,6 +59,11 @@ def apply(scene, sn_list=None, quality_ref=None, quality_on=False):
                 issues += ("not_in_list",)
                 added.append(Problem("not_in_list", f"Board {board.number}: SN {board.sn} is not in the SN list "
                                                     f"({sn_list.name})", board.number))
+        before = captured(board.sn) if captured is not None and board.sn else None
+        if before:
+            issues += ("captured_before",)
+            added.append(Problem("captured_before", f"Board {board.number}: SN {board.sn} was already captured "
+                                                    f"({before})", board.number))
         if quality_on:
             for issue in quality.issues(board.quality, quality_ref):
                 issues += (issue,)

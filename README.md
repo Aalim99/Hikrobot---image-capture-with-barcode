@@ -20,6 +20,9 @@ serial number. A whole panel or a batch of cut boards is handled at once:
   or scan** the SN, and a red banner + beep makes sure it is not missed,
 - checks every SN against the lot's **SN list** imported from Excel, and holds the
   capture (red banner) for a board that is **not in the list**,
+- holds the capture for an SN that was **already captured before** (duplicate check),
+- can **take the picture first and scan it after** (**Snap**, F6), or read a picture
+  **imported from a file**,
 - holds the capture when a board's picture is **blurred, too dark or too bright**,
 - lets you choose, **per alert**, to hold and alert, hold silently or ignore it
   (**Settings → Alerts**),
@@ -45,6 +48,14 @@ serial number. A whole panel or a batch of cut boards is handled at once:
 > **SN LIST → Import…** = senarai SN dari Excel (satu kolum); SN yang tiada dalam senarai
 > = merah "NOT IN LIST", capture ditahan. Gambar kabur/gelap/terang = merah "BLURRED"
 > dll., capture ditahan. **Capture anyway** sentiasa boleh.
+> **Snap (F6)** = ambil gambar dulu, baru scan: gambar (atas + bawah) dibekukan, barcode dibaca
+> dari gambar tu, dan disimpan sendiri bila semua SN dah dibaca; lepas tu balik ke live. Board
+> bermasalah: klik untuk taip SN, atau **Capture anyway**; **CAPTURE (F2)** = baca semula gambar yang
+> sama; **Live (F6)** atau Esc = batal. **Import image…** = sama, tapi gambar dari fail (kamera
+> tak perlu disambung). **Duplicate SN**: SN yang dah pernah di-capture (ikut laporan dalam folder
+> output) jadi merah "DUPLICATE", capture ditahan; tukar di **Settings → Alerts → SN already
+> captured before**.
+> Atas gambar, board tunjuk nombor sahaja; **hover** (letak mouse atas board) untuk tengok SN penuh.
 > Nak tekan butang sendiri? **Settings → Auto-capture → Auto detect** OFF: butang jadi
 > **CAPTURE (F2)**; selagi tak tekan, tiada apa dibaca (tiada outline). Tekan sekali = baca
 > board dalam view dan capture sekali (board tanpa SN ditahan dengan alert merah macam
@@ -301,9 +312,12 @@ python main.py          (or double-click run.bat, or ProjectSandwich.exe)
 | **PRODUCT** / **Profiles…** | Pick or edit the product profile (rules above) |
 | **START / STOP** (F2) | Arms / disarms auto-capture. While stopped nothing is saved, but reading continues on screen |
 | **CAPTURE / CANCEL** (F2) | In place of START / STOP when *Auto detect* is off (see *Capturing at the press of a button*): reads the boards in view and captures them once; pressed again while it is still reading, cancels |
+| **Snap** (F6) | Takes the picture first, then reads and captures it (see *Snap and Import image*). Pressed again (**Live**), or Esc: back to the live view |
+| **Import image…** | The same with a picture from a file |
 | **Picture edit** (F4), bottom right | Sharpen, noise reduction, local contrast… for the saved pictures (see *Picture edit* below). Reads **Picture edit: ON** while any setting is on. **TOP / BOTTOM** for a product with the bottom camera |
 | The small view in the corner | Only for a product that captures the bottom too: the other camera. **Click** it to make it big (the big one keeps zoom); outlines, clicking boards and Barcode edit are on the top camera |
 | **Barcode edit** (F3) | The product's scan area and barcode image settings (see *Barcode edit* below). Drag on empty space to draw the scan area, drag inside to move, drag a handle to resize; Enter or **Done** = keep, Esc or **Cancel** = keep the old ones, **Clear box** = scan the whole picture |
+| Hover a board | Shows its full SN. Otherwise a board shows only its number, and what is wrong with it if anything, so that long SNs do not cover the picture. The saved `_labeled` picture has every SN on it |
 | Click a board | Type or scan its SN (a handheld scanner works like a keyboard). Typed SNs are shown amber and marked `manual` in the files |
 | **Zoom**: mouse wheel, **− / + / Fit** above the picture, or `+` `-` `0` keys | Zooms about the mouse. Drag to move the zoomed picture (right-drag also works while editing the scan area); double-click or `0` = whole frame. Zoomed in, the picture comes straight from the full-resolution frame, so you see the real sensor pixels: good for checking focus and labels. Clicking boards and editing the scan area work while zoomed |
 | **Enter panel code** / red panel chip | Type or scan the panel code when it cannot be read |
@@ -429,8 +443,9 @@ check keeps judging the camera's own picture, so sharpening never hides a focus 
    problem does is up to you: see *Alerts*.
 4. The same boards are not captured again while they sit there. Take them away for
    *Barcode gone before re-capture* seconds and they can be captured again, as
-   `_attempt_2` (nothing is overwritten). If they were captured before, the status says
-   so before the shot.
+   `_attempt_2` (nothing is overwritten). By default they are then held as duplicates
+   first (see *Duplicate SNs*); with that alert on *Ignore* the status only says so
+   before the shot.
 
 ### Capturing at the press of a button (Auto detect off)
 
@@ -442,8 +457,8 @@ operator wants to decide when the picture is taken. START / STOP then becomes
   is idle. The live view still moves. The status says **READY**.
 - **CAPTURE** reads the boards in view from that moment and captures them **once**, as
   soon as every board has its SN (and everything else in step 2 above is right), with no
-  countdown. The same boards still in view are captured again by the next press (as
-  `_attempt_2`): there is no need to take them away first.
+  countdown. The same boards still in view are read again by the next press: they are
+  held as duplicates, and **Capture anyway** saves them as `_attempt_2`.
 - **A problem holds the press, the same as in auto**: a board without an SN, an SN not
   in the SN list, a blurred picture... turns red and, after *Alert after*, the red banner
   and beep say why. Click the board to type its SN, or **Capture anyway**. The button
@@ -456,6 +471,51 @@ operator wants to decide when the picture is taken. START / STOP then becomes
 *Delay after barcode is read* and *Barcode gone before re-capture* only apply to auto
 detect, so they are greyed out while it is off. *Single board, typed* + **Capture now**
 works either way. The report's *Trigger* column says `CAPTURE button` for these captures.
+
+### Snap and Import image
+
+**Snap (F6)** freezes the newest picture of the camera (and of the bottom camera, for a
+product that captures the bottom, at the same moment) and then reads the barcodes from
+that still. The boards can be moved away at once.
+
+- When every board has its SN and nothing is wrong, the still is captured by itself, with
+  no countdown, and the live view comes back. It works while the app is STOPPED too, and
+  START / STOP is afterwards as it was.
+- A problem holds it, as with CAPTURE: click a board to type its SN, or **Capture anyway**.
+  **CAPTURE (F2)** reads the same picture again, for example after a change in *Barcode
+  edit*. **Live (F6)** or Esc drops the picture without saving.
+- If the bottom camera was not ready at that moment, the snapshot is held for it. It is
+  never saved with a bottom picture taken later.
+
+**Import image…** does the same with a file (jpg, png, bmp, tif), also with no camera
+connected. For a product that captures the bottom it then asks for the bottom picture;
+Cancel means without one. Choosing a `…_full` or `…_original` picture this app saved takes
+the `…_bottom` picture beside it without asking.
+
+- *Rotate / flip* is applied to an imported picture as to the camera's, except to pictures
+  this app saved (`…_attempt_N…`): those were turned already.
+- The product's scan area applies too. If it does not fit the picture, change it in *Barcode
+  edit* or use another product.
+- The bottom boards are matched by their outlines, never by the calibration.
+- An imported picture does not teach the product's normal picture or board size.
+
+The report's *Trigger* says `snapshot` or `imported picture`, and `log.txt` names the file.
+
+### Duplicate SNs
+
+An SN that was captured before is marked red, **DUPLICATE**, and the capture is held; the
+banner says when it was saved (and under which panel code). **Capture anyway** saves it as a new
+attempt. *Single board, typed* asks first. **Settings → Alerts → SN already captured
+before** changes this to *Hold silently* or *Ignore*.
+
+- Every capture report in the output folder counts (`_reports/captures_*.csv`), for all
+  products and all days. Deleting a board's pictures does not make its SN new again. Another
+  output folder starts afresh.
+- The boards just captured are not duplicates while they still lie in view.
+- An SN on two boards in the same picture is its own alert (*Same SN on more than one
+  board*).
+- PCs that save to different output folders do not know each other's SNs. With a shared
+  folder, each reads the others' reports when it starts.
 
 ### Saved files
 
@@ -596,6 +656,7 @@ switching the banner off makes every problem silent.
 | Reading | SN not read | The boards are captured after the countdown; a board still unread is saved as `NOT_READ` |
 | | Two different SNs on one board | The board is saved as `NOT_READ`; both SNs are in the log |
 | | Same SN on more than one board | Both boards are saved under that SN (separate attempts, nothing overwritten) |
+| | SN already captured before | The board is captured again as a new attempt (see *Duplicate SNs*) |
 | | Panel code not read | Panel mode: the capture is saved as `NO_PANEL_<first SN>` |
 | | Wrong number of boards | Only when the product sets *Boards in view*: the boards in view are captured |
 | SN list | SN not in the SN list | The board is captured; the report says *In SN list = no* |
@@ -666,6 +727,8 @@ others.
   Equal boards in a regular pattern look the same upside down, and the app cannot tell.
 - When it is not sure (**NOT MATCHED**, with the reason when the bottom view is big), **no**
   board's bottom is saved, rather than one in the wrong folder; the whole bottom picture still is.
+- Round boards work too: without a clear long side they are matched by where they lie and how big
+  they are.
 - It needs boards lying **separately** on a plain background in both pictures. For boards joined in
   a panel, or a busy background under the glass, calibrate: a calibration always comes first.
 
@@ -802,7 +865,7 @@ any unexpected error with its details. One file per day, the last 30 days are ke
 | Identical reads required | How many times an SN must be read on a board before it counts |
 | **Alerts** tab | The red banner, its beep, *Alert after*, and Hold + alert / Hold silently / Ignore for each problem (see *Alerts*) |
 | **Bottom camera** tab | The camera under the glass: device (chosen by hand, never the top one), exposure, gain, white balance, gamma, frame rate (default 3 fps), and **Calibrate…** (see *Two cameras*) |
-| Show every barcode | Draws every code, not just the SNs, and reads every barcode type on every scan (slower): a setup aid for writing profile rules |
+| Show every barcode | Marks every code, not just the SNs (hover one to see its text), and reads every barcode type on every scan (slower): a setup aid for writing profile rules |
 | **Open log folder** | Opens `logs\` (see *Log*) |
 
 Settings are stored in `settings.json` next to the app (created on first run, not
@@ -917,7 +980,7 @@ raise *Background difference* (around 50 for dark corners), or better, one evenl
 product's boards cut once with panel mode OFF; see "Board size learned" in Profiles….
 
 **The wrong code is taken as the SN**: tighten the profile's SN pattern, and check the
-code type (1D/2D). Use *Show every barcode* to see what each code contains.
+code type (1D/2D). Use *Show every barcode* and hover a code to see what it contains.
 
 **Every board shows NOT AN SN (or NOT READ) though the codes are clearly there**: the
 profile's SN rule does not take them. Most often the pattern leaves out a character the

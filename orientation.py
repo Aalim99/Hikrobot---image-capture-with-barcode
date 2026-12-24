@@ -12,12 +12,15 @@ area (turn_box) and the bottom camera's calibration (Calibration.turned),
 through matrix(), which says where a pixel goes.
 """
 import threading
+import time
 from dataclasses import dataclass
 
 import cv2
 import numpy as np
 
 from frame import BAYER_LAYOUT, Frame
+
+HELD_FPS = 10     # a held picture is handed out as this many new frames a second
 
 _TURNS = {1: cv2.ROTATE_90_CLOCKWISE, 2: cv2.ROTATE_180, 3: cv2.ROTATE_90_COUNTERCLOCKWISE}
 
@@ -71,6 +74,12 @@ class Orientation:
             data = cv2.flip(data, 1)
         return cv2.rotate(data, _TURNS[self.turns]) if self.turns else data
 
+    def undo(self, data):
+        """The picture before apply() made it `data`."""
+        if self.turns:
+            data = cv2.rotate(data, _TURNS[4 - self.turns])
+        return cv2.flip(data, 1) if self.flip else data
+
     def size(self, size) -> tuple:
         """(width, height) after turning a picture of `size`."""
         return (size[1], size[0]) if self.turns % 2 else tuple(size)
@@ -120,6 +129,9 @@ def turn_box(box, old: Orientation, new: Orientation) -> list:
 class TurnedCamera:
     """A camera whose pictures come out turned; everything else is the camera's.
 
+    hold() puts one still picture (still.py) in place of the live ones, for
+    everyone who takes pictures from here, until release().
+
     Several threads ask for the newest frame: turning a 26 MP frame takes some
     milliseconds, so the last one turned is kept for all of them."""
 
@@ -127,13 +139,32 @@ class TurnedCamera:
         self.camera = camera
         self.orientation = orientation
         self._lock = threading.Lock()
+        self._held = None       # (the still picture as a camera frame or None, since when), None = live
         self._made = (None, None, None)       # (the camera's pixels, orientation, turned frame)
 
     def __getattr__(self, name):
         return getattr(self.camera, name)
 
+    def hold(self, frame):
+        """Deliver `frame` (not turned yet) instead of the camera's pictures; None: no picture at all."""
+        self._held = (frame, time.monotonic())
+
+    def release(self):
+        self._held = None
+
+    def _newest(self):
+        held = self._held
+        if held is None:
+            return self.camera.latest()
+        frame, since = held
+        if frame is None:
+            return None
+        # numbered on like a camera's frames, so it is read again and again (stable reads); taken when it was taken
+        number = frame.frame_id + int((time.monotonic() - since) * HELD_FPS)
+        return Frame(frame.data, frame.pixel_format, number, frame.timestamp, mirrored=frame.mirrored)
+
     def latest(self):
-        frame, orientation = self.camera.latest(), self.orientation
+        frame, orientation = self._newest(), self.orientation
         if frame is None or not orientation.active:
             return frame
         with self._lock:
